@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Astra: Chronicles of the Astral Realms</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>ॐ</text></svg>" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./node_modules/three/build/three.module.js",
+        "three/addons/": "./node_modules/three/examples/jsm/",
+        "yuka": "./node_modules/yuka/build/yuka.module.js",
+        "camera-controls": "./node_modules/camera-controls/dist/camera-controls.module.js",
+        "@dimforge/rapier3d-compat": "./node_modules/@dimforge/rapier3d-compat/rapier.es.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Title Screen Overlay -->
+    <div id="title-screen" class="overlay active">
+      <div class="title-card">
+        <div class="mandala-emblem">ॐ</div>
+        <h1 class="game-title">ASTRA</h1>
+        <p class="game-subtitle">Chronicles of the Astral Realms</p>
+        <p class="lore-intro">
+          The cosmic order (<em>Rta</em>) fractures as Mahasura's legions seize the Celestial Anchors.
+          Wield sacred weapons, awaken the Divya Astras, and walk the path of Dharma.
+        </p>
+
+        <div class="title-actions">
+          <button id="btn-new-game" class="btn-primary">Begin New Journey</button>
+          <button id="btn-continue-game" class="btn-secondary hidden">Continue Journey</button>
+        </div>
+
+        <div class="controls-panel">
+          <h3>Controls &amp; Combat Guide</h3>
+          <div class="controls-grid">
+            <div><kbd>W A S D</kbd> / <kbd>Arrows</kbd> Move (<kbd>Shift</kbd> Sprint)</div>
+            <div><kbd>Space</kbd> Dodge Roll (i-frames)</div>
+            <div><kbd>Left Click</kbd> Aim &amp; Light Combo</div>
+            <div><kbd>Right Click</kbd> / <kbd>K</kbd> Aimed Heavy Strike</div>
+            <div><kbd>F</kbd> / <kbd>Q</kbd> Parry (Deflect &amp; Gain Tapas)</div>
+            <div><kbd>C</kbd> Cast Divya Astra</div>
+            <div><kbd>Tab</kbd> / <kbd>R</kbd> Astra Wheel</div>
+            <div><kbd>Middle Click</kbd> / <kbd>L</kbd> Lock-On Target</div>
+            <div><kbd>1</kbd>–<kbd>5</kbd> Switch Melee / Dhanush</div>
+            <div><kbd>E</kbd> Interact / Meditate at Shrine</div>
+            <div><kbd>M</kbd> World Map &nbsp;|&nbsp; <kbd>I</kbd> / <kbd>J</kbd> Journal</div>
+            <div><kbd>P</kbd> / <kbd>Esc</kbd> Pause &nbsp;|&nbsp; <kbd>F11</kbd> Fullscreen</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- In-Game HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-top-left">
+        <div class="stat-bars">
+          <div class="bar-row">
+            <span class="bar-label">PRANA</span>
+            <div class="bar-track"><div id="hp-bar" class="bar-fill hp"></div></div>
+            <span id="hp-text" class="bar-value">100/100</span>
+          </div>
+          <div class="bar-row">
+            <span class="bar-label">TAPAS</span>
+            <div class="bar-track"><div id="tapas-bar" class="bar-fill tapas"></div></div>
+            <span id="tapas-text" class="bar-value">100/100</span>
+          </div>
+          <div class="bar-row">
+            <span class="bar-label">STAMINA</span>
+            <div class="bar-track small"><div id="stamina-bar" class="bar-fill stamina"></div></div>
+          </div>
+        </div>
+
+        <div class="dharma-widget">
+          <span class="dharma-title">DHARMA</span>
+          <div class="dharma-track">
+            <div id="dharma-marker" class="dharma-marker"></div>
+          </div>
+          <span id="dharma-label" class="dharma-label">Balanced (0)</span>
+        </div>
+
+        <div class="resources-row">
+          <span class="res-pill" title="Soma Herbs">🌿 Soma: <strong id="res-soma">0</strong></span>
+          <span class="res-pill" title="Ratna Gems">💎 Ratna: <strong id="res-ratna">0</strong></span>
+          <span class="res-pill" title="Meteorite Ore">☄️ Ore: <strong id="res-ore">0</strong></span>
+        </div>
+      </div>
+
+      <div class="hud-top-center">
+        <div id="region-banner" class="region-banner">Gurukul Village</div>
+        <div id="time-widget" class="time-widget">
+          <span id="time-icon">☀️</span>
+          <span id="time-text">Dawn (06:00)</span>
+        </div>
+        <div id="boss-hud" class="boss-hud hidden">
+          <div id="boss-name" class="boss-name">Asura Guardian</div>
+          <div class="boss-bar-track"><div id="boss-hp-bar" class="boss-bar-fill"></div></div>
+          <div id="boss-armor-track" class="boss-armor-track hidden"><div id="boss-armor-bar" class="boss-armor-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="hud-top-right">
+        <div class="minimap-frame">
+          <canvas id="minimap-canvas" width="164" height="164"></canvas>
+          <div class="minimap-hint">[M] Map &nbsp;|&nbsp; [J] Journal &nbsp;|&nbsp; <span id="fps-counter">60</span> FPS</div>
+        </div>
+        <div id="quest-tracker" class="quest-tracker">
+          <div class="qt-header">ACTIVE QUEST</div>
+          <div id="qt-title" class="qt-title">The Awakening</div>
+          <div id="qt-obj" class="qt-obj">Speak with Acharya Vashistha</div>
+        </div>
+      </div>
+
+      <div class="hud-bottom-center">
+        <div id="interact-prompt" class="interact-prompt hidden">Press [E] to Interact</div>
+        <div class="loadout-bar">
+          <div id="slot-weapon" class="loadout-slot">
+            <span class="slot-key">1-5</span>
+            <span id="active-weapon-icon" class="slot-icon">⚔️</span>
+            <span id="active-weapon-name" class="slot-name">Khadga (T1)</span>
+          </div>
+          <div id="slot-astra" class="loadout-slot astra">
+            <span class="slot-key">C / Tab</span>
+            <span id="active-astra-icon" class="slot-icon">🔥</span>
+            <span id="active-astra-name" class="slot-name">Locked</span>
+          </div>
+          <div class="loadout-slot audio-btn" id="btn-audio-toggle" title="Toggle Sound [N]">
+            <span id="audio-icon">🔊</span>
+            <span class="slot-name">Audio</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="toast-container" class="toast-container"></div>
+      <div id="floating-damage-layer" class="floating-damage-layer"></div>
+    </div>
+
+    <!-- Astra Wheel Overlay -->
+    <div id="astra-wheel-overlay" class="overlay transparent hidden">
+      <div class="astra-wheel">
+        <div class="wheel-center">
+          <div>DIVYA ASTRA</div>
+          <small>Click or Release Tab</small>
+        </div>
+        <button class="wheel-slice top" data-astra="agneyastra">🔥 Agneyastra<small>Fire (25 Tapas)</small></button>
+        <button class="wheel-slice right" data-astra="varunastra">🌊 Varunastra<small>Water (25 Tapas)</small></button>
+        <button class="wheel-slice bottom" data-astra="vayavyastra">🌪️ Vayavyastra<small>Wind (20 Tapas)</small></button>
+        <button class="wheel-slice left" data-astra="brahmastra">✨ Brahmastra<small>Cosmic (70 Tapas)</small></button>
+      </div>
+    </div>
+
+    <!-- Dialogue Overlay -->
+    <div id="dialogue-overlay" class="overlay modal-bottom hidden">
+      <div class="dialogue-box">
+        <div class="dialogue-header">
+          <span id="dlg-speaker" class="dlg-speaker">Acharya Vashistha</span>
+          <span id="dlg-role" class="dlg-role">Gurukul Sage</span>
+        </div>
+        <p id="dlg-text" class="dlg-text"></p>
+        <div id="dlg-choices" class="dlg-choices"></div>
+      </div>
+    </div>
+
+    <!-- Shrine Meditation Overlay -->
+    <div id="shrine-overlay" class="overlay modal-center hidden">
+      <div class="modal-card">
+        <h2>🔥 Agni-Kund Meditation (Dhyana)</h2>
+        <p id="shrine-subtitle" class="modal-sub">Sacred fire restores your Prana &amp; Tapas.</p>
+        <div id="shrine-blessing" class="blessing-banner"></div>
+        <div class="shrine-actions">
+          <button id="btn-meditate" class="btn-primary">Meditate (Full Heal &amp; Save)</button>
+          <button id="btn-upgrade-weapon" class="btn-secondary">Forge Upgrade (2 Soma + 2 Ratna)</button>
+        </div>
+        <h3>Fast Travel to Discovered Shrines</h3>
+        <div id="shrine-travel-list" class="travel-list"></div>
+        <button id="btn-close-shrine" class="btn-ghost">Return to Realm [Esc]</button>
+      </div>
+    </div>
+
+    <!-- World Map Overlay -->
+    <div id="map-overlay" class="overlay modal-center hidden">
+      <div class="modal-card wide">
+        <h2>🗺️ Astral Realms Atlas</h2>
+        <p class="modal-sub">Click any discovered Agni-Kund shrine (🔥) to fast-travel.</p>
+        <canvas id="worldmap-canvas" width="520" height="520"></canvas>
+        <div class="map-legend">
+          <span>🟢 Gurukul</span>
+          <span>🔥 Agni Ridge</span>
+          <span>🌊 Varuna Temple</span>
+          <span>🌪️ Vayu Cliffs</span>
+          <span>💀 Asura Citadel</span>
+          <span>🟡 You</span>
+        </div>
+        <button id="btn-close-map" class="btn-ghost">Close Atlas [M / Esc]</button>
+      </div>
+    </div>
+
+    <!-- Inventory & Journal Overlay -->
+    <div id="journal-overlay" class="overlay modal-center hidden">
+      <div class="modal-card wide">
+        <h2>📜 Sacred Codex &amp; Armory</h2>
+        <div class="journal-columns">
+          <div>
+            <h3>Weapons &amp; Relics</h3>
+            <div id="inv-weapons" class="inv-list"></div>
+            <h3>Divya Astras</h3>
+            <div id="inv-astras" class="inv-list"></div>
+          </div>
+          <div>
+            <h3>Chronicles (Quests)</h3>
+            <div id="journal-quests" class="inv-list"></div>
+          </div>
+        </div>
+        <button id="btn-close-journal" class="btn-ghost">Close Codex [I / Esc]</button>
+      </div>
+    </div>
+
+    <!-- Pause Menu Overlay -->
+    <div id="pause-overlay" class="overlay modal-center hidden">
+      <div class="modal-card">
+        <div class="mandala-emblem">ॐ</div>
+        <h2>Chronicle Paused</h2>
+        <p class="modal-sub">Take a breath of Prana, warrior-sage.</p>
+        <div class="pause-actions">
+          <button id="btn-pause-resume" class="btn-primary">Resume Journey [Esc]</button>
+          <button id="btn-pause-save" class="btn-secondary">Save Chronicle</button>
+          <button id="btn-pause-fullscreen" class="btn-secondary">Toggle Fullscreen [F11]</button>
+          <button id="btn-pause-exit" class="btn-ghost">Exit to Desktop</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Victory / Ending Overlay -->
+    <div id="ending-overlay" class="overlay modal-center hidden">
+      <div class="modal-card">
+        <div class="mandala-emblem">ॐ</div>
+        <h2 id="ending-title">Cosmic Balance Restored</h2>
+        <p id="ending-text" class="lore-intro"></p>
+        <div id="ending-stats" class="ending-stats"></div>
+        <div class="title-actions">
+          <button id="btn-continue-free" class="btn-primary">Continue Exploring</button>
+          <button id="btn-restart-ending" class="btn-secondary">Return to Title</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

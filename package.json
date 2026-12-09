@@ -1,0 +1,51 @@
+{
+  "name": "astra-chronicles",
+  "version": "1.0.0",
+  "description": "Astra: Chronicles of the Astral Realms — 3D Hindu Mythological Action-RPG",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "start": "electron .",
+    "serve": "python -m http.server 8080",
+    "fetch:models": "node scripts/fetch-cc0-models.mjs",
+    "build:exe": "electron-builder --win"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.14.0",
+    "camera-controls": "^2.9.0",
+    "three": "^0.170.0",
+    "yuka": "^0.7.8"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.astra.chronicles",
+    "productName": "Astra Chronicles of the Astral Realms",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "index.html",
+      "styles.css",
+      "src/**/*",
+      "assets/**/*",
+      "electron/**/*",
+      "node_modules/three/**/*",
+      "node_modules/yuka/**/*",
+      "node_modules/camera-controls/**/*",
+      "node_modules/@dimforge/rapier3d-compat/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
+  }
+}

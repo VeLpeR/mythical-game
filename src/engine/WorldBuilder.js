@@ -1,0 +1,777 @@
+import * as THREE from 'three';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { WFCGenerator, WFC_TILES } from './WFCGenerator.js';
+import { ProceduralTextures } from '../../assets/textures/ProceduralTextures.js';
+import { MythicShaders } from '../../assets/shaders/MythicShaders.js';
+
+export const REGIONS = [
+  { id: 'gurukul', name: 'Gurukul Village', x: 0, z: 32, radius: 36, color: '#4ade80' },
+  { id: 'dandaka', name: 'Dandaka Forest', x: -88, z: 72, radius: 54, color: '#22c55e' },
+  { id: 'agni', name: "Agni's Volcanic Ridge", x: -98, z: -82, radius: 56, color: '#f97316' },
+  { id: 'varuna', name: "Varuna's Sunken Temple", x: 96, z: 68, radius: 56, color: '#38bdf8' },
+  { id: 'vayu', name: "Vayu's Floating Cliffs", x: 98, z: -82, radius: 56, color: '#a78bfa' },
+  { id: 'citadel', name: 'Asura Citadel (Patala-Durga)', x: 0, z: -140, radius: 46, color: '#ef4444' },
+];
+
+export class WorldBuilder {
+  constructor(scene, physics, assets) {
+    this.scene = scene;
+    this.physics = physics;
+    this.assets = assets;
+    this.gridSize = 76;
+    this.tileSize = 5; // 76 * 5 = 380x380 world (-190 to +190)
+    this.wfcGrid = null;
+    this.fogGrid = new Uint8Array(this.gridSize * this.gridSize);
+
+    // Day-Night Cycle (0..1, starts at dawn 0.25)
+    this.timeOfDay = 0.25;
+    this.dayDurationSeconds = 180;
+
+    this.sunLight = null;
+    this.hemiLight = null;
+    this.waterMat = MythicShaders.createWaterMaterial();
+    this.lavaMat = MythicShaders.createLavaMaterial();
+    this.mandalaTex = ProceduralTextures.createMandalaTexture('#f4c152');
+    this.stoneTex = ProceduralTextures.createTempleStoneTexture();
+    this.obsidianTex = ProceduralTextures.createTempleStoneTexture('#2a2233', '#15101d');
+
+    this.animatedProps = [];
+    this.occluders = [];
+    this.fireLights = [];
+    this.grassUniforms = { uWindTime: { value: 0 } };
+    this.sky = null;
+    this.barriers = new Map();
+    this.wfcValidated = false;
+  }
+
+  build() {
+    this._setupLighting();
+    this._generateWFCMap();
+    this._buildTerrainMesh();
+    this._buildLandmarksAndProps();
+    this._buildInstancedFoliageAndWalkways();
+    this.physics.setHeightSampler((x, z) => this.sampleHeight(x, z));
+  }
+
+  _setupLighting() {
+    this.sky = new Sky();
+    this.sky.scale.setScalar(1200);
+    const skyUniforms = this.sky.material.uniforms;
+    skyUniforms.turbidity.value = 6.5;
+    skyUniforms.rayleigh.value = 2.1;
+    skyUniforms.mieCoefficient.value = 0.005;
+    skyUniforms.mieDirectionalG.value = 0.82;
+    this.scene.add(this.sky);
+
+    this.hemiLight = new THREE.HemisphereLight('#fde68a', '#241e38', 0.82);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight('#fff1d0', 1.65);
+    this.sunLight.position.set(55, 80, 45);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.camera.near = 5;
+    this.sunLight.shadow.camera.far = 320;
+    const d = 140;
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.scene.add(this.sunLight);
+
+    this.scene.fog = new THREE.FogExp2('#1d182d', 0.0046);
+  }
+
+  _worldToGrid(wx, wz) {
+    const half = (this.gridSize * this.tileSize) / 2;
+    return {
+      gx: Math.min(this.gridSize - 1, Math.max(0, Math.floor((wx + half) / this.tileSize))),
+      gz: Math.min(this.gridSize - 1, Math.max(0, Math.floor((wz + half) / this.tileSize))),
+    };
+  }
+
+  _generateWFCMap() {
+    const startCell = this._worldToGrid(0, 32);
+    const criticalCoords = [
+      // 5 Agni-Kund Shrines
+      [0, 22], [-74, 54], [-78, -62], [68, 52], [74, -60],
+      // Side-quest items & landmarks
+      [-56, -42], [-114, -64], [32, -46], // Meteorite ores
+      [-82, 82], [-98, 74], [-90, 58],    // Corrupted totems
+      [56, 12], [98, -94], [-132, 102],   // Sun mirrors, Mantra pillars, Naga cavern
+      // Regional Guardians & Patala-Durga Citadel
+      [-98, -82], [96, 68], [98, -82], [0, -142],
+    ];
+    const targetCells = criticalCoords.map(([x, z]) => this._worldToGrid(x, z));
+    const blocked = new Set([WFC_TILES.LAVA]);
+
+    const preSeedFn = (gx, gz) => {
+      const wx = (gx - this.gridSize / 2 + 0.5) * this.tileSize;
+      const wz = (gz - this.gridSize / 2 + 0.5) * this.tileSize;
+
+      for (const tc of targetCells) {
+        if (Math.abs(gx - tc.gx) <= 1 && Math.abs(gz - tc.gz) <= 1) {
+          return [WFC_TILES.PATH, WFC_TILES.MEADOW, WFC_TILES.ASH_ROCK];
+        }
+      }
+      // Cross-realm pilgrim roads connecting all biomes
+      if (Math.abs(wx) < 6 || Math.abs(wz - 32) < 5 || Math.abs(wz + 76) < 5) {
+        return [WFC_TILES.PATH, WFC_TILES.MEADOW];
+      }
+      // Gurukul Village center
+      if (Math.hypot(wx, wz - 32) < 32) {
+        return [WFC_TILES.MEADOW, WFC_TILES.PATH];
+      }
+      // Agni Volcanic Ridge (NW)
+      if (wx < -38 && wz < -24) {
+        return [WFC_TILES.ASH_ROCK, WFC_TILES.LAVA, WFC_TILES.PATH];
+      }
+      // Varuna Sunken Temple (SE)
+      if (wx > 35 && wz > 14) {
+        return [WFC_TILES.WATER_EDGE, WFC_TILES.WATER, WFC_TILES.PATH];
+      }
+      // Vayu Floating Cliffs (NE)
+      if (wx > 38 && wz < -24) {
+        return [WFC_TILES.SKY_STONE, WFC_TILES.PATH, WFC_TILES.MEADOW];
+      }
+      // Asura Citadel (N)
+      if (Math.abs(wx) < 38 && wz < -98) {
+        return [WFC_TILES.CITADEL, WFC_TILES.ASH_ROCK, WFC_TILES.PATH];
+      }
+      // Dandaka Forest (SW)
+      if (wx < -28 && wz > 18) {
+        return [WFC_TILES.MEADOW, WFC_TILES.GROVE, WFC_TILES.PATH];
+      }
+      return [WFC_TILES.MEADOW, WFC_TILES.GROVE, WFC_TILES.PATH];
+    };
+
+    let validation = { valid: false, unreachable: [] };
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const wfc = new WFCGenerator(this.gridSize, this.gridSize, 786108 + attempt * 101);
+      this.wfcGrid = wfc.generate(preSeedFn);
+      validation = WFCGenerator.validateConnectivity(this.wfcGrid, startCell, targetCells, blocked);
+      if (validation.valid) break;
+    }
+
+    if (!validation.valid) {
+      for (const t of validation.unreachable) {
+        let cx = startCell.gx;
+        let cz = startCell.gz;
+        while (cx !== t.gx || cz !== t.gz) {
+          this.wfcGrid[cz][cx] = WFC_TILES.PATH;
+          if (cx !== t.gx) cx += Math.sign(t.gx - cx);
+          else if (cz !== t.gz) cz += Math.sign(t.gz - cz);
+        }
+        this.wfcGrid[t.gz][t.gx] = WFC_TILES.PATH;
+      }
+    }
+    this.wfcValidated = true;
+  }
+
+  sampleHeight(x, z) {
+    let h = 0;
+    const distVayu = Math.hypot(x - 98, z + 82);
+    if (distVayu < 50) {
+      h += Math.max(0, (50 - distVayu) / 50) * 4.0;
+    }
+    const distAgni = Math.hypot(x + 98, z + 82);
+    if (distAgni < 50) {
+      h += Math.sin(x * 0.09) * Math.cos(z * 0.09) * 0.85 + 0.7;
+    }
+    const distVaruna = Math.hypot(x - 96, z - 68);
+    if (distVaruna < 40) {
+      h -= Math.max(0, (40 - distVaruna) / 40) * 0.65;
+    }
+    return h;
+  }
+
+  _getTileColor(tile) {
+    switch (tile) {
+      case WFC_TILES.MEADOW: return new THREE.Color('#47693b');
+      case WFC_TILES.GROVE: return new THREE.Color('#2f4f2b');
+      case WFC_TILES.PATH: return new THREE.Color('#a0845c');
+      case WFC_TILES.WATER_EDGE: return new THREE.Color('#4a7c7a');
+      case WFC_TILES.WATER: return new THREE.Color('#1d4e68');
+      case WFC_TILES.ASH_ROCK: return new THREE.Color('#3b2d2b');
+      case WFC_TILES.LAVA: return new THREE.Color('#7c2d12');
+      case WFC_TILES.SKY_STONE: return new THREE.Color('#706b8e');
+      case WFC_TILES.CITADEL: return new THREE.Color('#272030');
+      default: return new THREE.Color('#47693b');
+    }
+  }
+
+  _buildTerrainMesh() {
+    const size = this.gridSize * this.tileSize;
+    const segs = 128;
+    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+
+    for (let i = 0; i < pos.count; i++) {
+      const wx = pos.getX(i);
+      const wz = pos.getZ(i);
+      const y = this.sampleHeight(wx, wz);
+      pos.setY(i, y);
+
+      const gx = Math.min(this.gridSize - 1, Math.max(0, Math.floor((wx + size / 2) / this.tileSize)));
+      const gz = Math.min(this.gridSize - 1, Math.max(0, Math.floor((wz + size / 2) / this.tileSize)));
+      const tile = this.wfcGrid[gz][gx];
+      const c = this._getTileColor(tile);
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const pbrTerrain = ProceduralTextures.createTerrainPBRMaps();
+    pbrTerrain.map.repeat.set(42, 42);
+    pbrTerrain.normalMap.repeat.set(42, 42);
+    pbrTerrain.roughnessMap.repeat.set(42, 42);
+
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: pbrTerrain.map,
+      normalMap: pbrTerrain.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: pbrTerrain.roughnessMap,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    this.scene.add(mesh);
+
+    // Varuna Sunken Temple shader water plane + Deep Current Hazard
+    const waterPlane = new THREE.Mesh(new THREE.PlaneGeometry(92, 92, 32, 32), this.waterMat);
+    waterPlane.rotation.x = -Math.PI / 2;
+    waterPlane.position.set(96, -0.22, 68);
+    this.scene.add(waterPlane);
+    this.physics.addHazard(114, 86, 11, 'water', 10, 'varuna_whirlpool');
+
+    // Agni Volcanic Ridge shader lava pools
+    const lavaOffsets = [
+      [-108, -92, 16],
+      [-84, -66, 11],
+      [-120, -72, 10],
+    ];
+    lavaOffsets.forEach(([lx, lz, rad]) => {
+      const lavaMesh = new THREE.Mesh(new THREE.CircleGeometry(rad, 24), this.lavaMat);
+      lavaMesh.rotation.x = -Math.PI / 2;
+      lavaMesh.position.set(lx, this.sampleHeight(lx, lz) + 0.08, lz);
+      this.scene.add(lavaMesh);
+      this.physics.addHazard(lx, lz, rad * 0.85, 'fire', 15, `lava_${lx}`);
+    });
+  }
+
+  _buildLandmarksAndProps() {
+    // 1. Gurukul Village Huts, Campfire & Torana Gate
+    this._createGurukulHut(-14, 24);
+    this._createGurukulHut(14, 24);
+    this._createGurukulHut(-16, 40);
+    this._createCampfire(5.5, 30.5);
+    this._createTempleArch(0, 12, '#d4a359');
+
+    // Regional Signposts at major pilgrim crossroads
+    [
+      [5, 6, 0, '#facc15'],
+      [-34, 32, -0.5, '#22c55e'],
+      [34, 32, 0.5, '#38bdf8'],
+      [-36, -42, 0.7, '#f97316'],
+      [36, -42, -0.7, '#a78bfa'],
+      [4, -84, 0, '#ef4444'],
+    ].forEach(([sx, sz, rot, col]) => {
+      const sign = this.assets.buildSignpost(sx, this.sampleHeight(sx, sz), sz, rot, col);
+      this.scene.add(sign);
+      this.physics.addCircleCollider(sx, sz, 0.55);
+    });
+
+    // 2. Dandaka Forest Trees from WFC Grove cells
+    let treeCount = 0;
+    for (let gz = 2; gz < this.gridSize - 2; gz += 2) {
+      for (let gx = 2; gx < this.gridSize - 2; gx += 2) {
+        if (this.wfcGrid[gz][gx] === WFC_TILES.GROVE && treeCount < 145) {
+          const wx = (gx - this.gridSize / 2 + 0.5) * this.tileSize;
+          const wz = (gz - this.gridSize / 2 + 0.5) * this.tileSize;
+          if (Math.hypot(wx, wz - 32) > 28 && Math.hypot(wx + 88, wz - 72) > 14) {
+            this._createTree(wx, wz);
+            treeCount++;
+          }
+        }
+      }
+    }
+
+    // 3. Varuna Sunken Temple Mossy Colonnades & Gopuram
+    this._createTemplePlatform(96, 68, 17, '#7c9eb2');
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const px = 96 + Math.cos(a) * 20;
+      const pz = 68 + Math.sin(a) * 20;
+      const col = this.assets.buildMossyColonnadePillar(px, this.sampleHeight(px, pz), pz, 6.0);
+      this.scene.add(col);
+      this.physics.addCircleCollider(px, pz, 1.1);
+    }
+    const varunaGopuram = this.assets.buildTempleGopuram(96, this.sampleHeight(96, 90), 90, false);
+    this.scene.add(varunaGopuram);
+    this.physics.addCircleCollider(96, 90, 2.8);
+
+    // 4. Vayu Floating Cliffs Monoliths, Floating Bridges & Sanctum
+    this._createTemplePlatform(98, -82, 17, '#9b91b8');
+    [
+      [74, -68, Math.PI * 0.25],
+      [83, -75, Math.PI * 0.25],
+    ].forEach(([bx, bz, brot]) => {
+      const bridge = this.assets.buildFloatingBridge(bx, this.sampleHeight(bx, bz) + 0.2, bz, brot);
+      this.scene.add(bridge);
+    });
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.3;
+      const fx = 98 + Math.cos(a) * 22;
+      const fz = -82 + Math.sin(a) * 22;
+      this._createFloatingCrystal(fx, fz, '#a78bfa');
+    }
+
+    // 5. Agni Volcanic Ridge Obsidian Monoliths
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const ox = -98 + Math.cos(a) * 24;
+      const oz = -82 + Math.sin(a) * 24;
+      const mono = this.assets.buildObsidianMonolith(ox, this.sampleHeight(ox, oz), oz);
+      this.scene.add(mono);
+      this.physics.addCircleCollider(ox, oz, 2.0);
+    }
+
+    // 6. Asura Citadel Obsidian Gopuram & Fortress
+    this._createTemplePlatform(0, -142, 24, '#2c2235', true);
+    const citadelGopuram = this.assets.buildTempleGopuram(0, this.sampleHeight(0, -166), -166, true);
+    this.scene.add(citadelGopuram);
+    this.physics.addCircleCollider(0, -166, 3.0);
+    this._createPillar(-11, -118, 8, '#3a2238');
+    this._createPillar(11, -118, 8, '#3a2238');
+    this._createTempleArch(0, -118, '#991b1b');
+
+    // 7. Naga Cavern Entrance (South-West deep forest)
+    this._createCavernEntrance(-132, 102);
+
+    // 8. Elemental Barriers & Toxic Mist Pockets
+    this.createBarrier('ice_barrier_agni', -72, -68, 4.5, 'ice', '#7dd3fc');
+    this.createBarrier('fire_barrier_varuna', 74, 58, 4.5, 'fire', '#fb923c');
+    this.createPoisonMist('poison_vayu', 84, -68, 8.5);
+    this.createPoisonMist('poison_naga', -124, 98, 9.0);
+    this.createPoisonMist('poison_dandaka', -64, 84, 7.0);
+  }
+
+  _createGurukulHut(x, z) {
+    const y = this.sampleHeight(x, z);
+    const group = this.assets.buildGurukulHut(x, y, z);
+    this.scene.add(group);
+    this.occluders.push(group);
+    this.physics.addCircleCollider(x, z, 3.2);
+
+    const diyaLight = new THREE.PointLight('#ff9e2c', 1.8, 12);
+    diyaLight.position.set(x + 0.95, y + 1.55, z + 3.0);
+    this.scene.add(diyaLight);
+    this.fireLights.push({ light: diyaLight, baseIntensity: 1.8, phase: x * 0.7 + z });
+  }
+
+  _createCampfire(x, z) {
+    const y = this.sampleHeight(x, z);
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), this.assets.materials.sandstone);
+      stone.position.set(Math.cos(a) * 0.72, 0.14, Math.sin(a) * 0.72);
+      g.add(stone);
+    }
+    const flame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.38, 0.95, 6),
+      new THREE.MeshBasicMaterial({ color: '#ff8c24' })
+    );
+    flame.position.y = 0.52;
+    g.add(flame);
+
+    const light = new THREE.PointLight('#ff7b1c', 3.2, 18);
+    light.position.y = 1.2;
+    g.add(light);
+
+    this.scene.add(g);
+    this.fireLights.push({ light, flame, baseIntensity: 3.2, phase: 1.3 });
+    this.physics.addCircleCollider(x, z, 0.85);
+  }
+
+  _buildInstancedFoliageAndWalkways() {
+    const dummy = new THREE.Object3D();
+
+    const grassGeo = new THREE.ConeGeometry(0.14, 0.72, 4);
+    grassGeo.translate(0, 0.36, 0);
+    const grassMat = new THREE.MeshStandardMaterial({ color: '#4d7c3f', roughness: 0.88 });
+    grassMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = this.grassUniforms.uWindTime;
+      shader.vertexShader = 'uniform float uWindTime;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         float sway = sin(uWindTime * 2.4 + position.x * 0.8 + instanceMatrix[3][0] * 0.35 + instanceMatrix[3][2] * 0.35) * 0.16;
+         transformed.x += sway * clamp(position.y, 0.0, 1.0);`
+      );
+    };
+
+    const grassCount = 3400;
+    const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
+    grassMesh.receiveShadow = true;
+
+    const flowerGeo = new THREE.DodecahedronGeometry(0.18, 0);
+    const flowerMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#92400e', emissiveIntensity: 0.25, roughness: 0.65 });
+    const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, 650);
+
+    const slabGeo = new THREE.CylinderGeometry(0.62, 0.7, 0.1, 7);
+    const slabMat = this.assets.materials.sandstone;
+    const slabMesh = new THREE.InstancedMesh(slabGeo, slabMat, 520);
+    slabMesh.receiveShadow = true;
+
+    const halfWorld = (this.gridSize * this.tileSize) / 2;
+    let gIdx = 0;
+    let fIdx = 0;
+    let sIdx = 0;
+
+    const pathSegments = [
+      [0, 38, 0, 12],
+      [-12, 25, 0, 24],
+      [12, 25, 0, 24],
+      [-14, 39, 0, 32],
+    ];
+    for (const [x1, z1, x2, z2] of pathSegments) {
+      const steps = 16;
+      for (let i = 0; i <= steps && sIdx < 520; i++) {
+        const t = i / steps;
+        const wx = x1 + (x2 - x1) * t + (Math.random() - 0.5) * 0.45;
+        const wz = z1 + (z2 - z1) * t + (Math.random() - 0.5) * 0.45;
+        dummy.position.set(wx, this.sampleHeight(wx, wz) + 0.03, wz);
+        dummy.rotation.set(0, Math.random() * Math.PI, 0);
+        dummy.scale.set(0.85 + Math.random() * 0.4, 1, 0.75 + Math.random() * 0.35);
+        dummy.updateMatrix();
+        slabMesh.setMatrixAt(sIdx++, dummy.matrix);
+      }
+    }
+
+    for (let attempt = 0; attempt < 14000 && (gIdx < grassCount || fIdx < 650 || sIdx < 520); attempt++) {
+      const wx = (Math.random() - 0.5) * 340;
+      const wz = (Math.random() - 0.5) * 340;
+      const gx = Math.min(this.gridSize - 1, Math.max(0, Math.floor((wx + halfWorld) / this.tileSize)));
+      const gz = Math.min(this.gridSize - 1, Math.max(0, Math.floor((wz + halfWorld) / this.tileSize)));
+      const tile = this.wfcGrid[gz][gx];
+      const y = this.sampleHeight(wx, wz);
+
+      if ((tile === WFC_TILES.MEADOW || tile === WFC_TILES.GROVE) && gIdx < grassCount) {
+        dummy.position.set(wx, y, wz);
+        dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+        const sc = 0.75 + Math.random() * 0.85;
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        grassMesh.setMatrixAt(gIdx++, dummy.matrix);
+      } else if ((tile === WFC_TILES.MEADOW || tile === WFC_TILES.WATER_EDGE) && fIdx < 650) {
+        dummy.position.set(wx, y + 0.2, wz);
+        dummy.rotation.set(0, Math.random() * Math.PI, 0);
+        dummy.scale.setScalar(0.7 + Math.random() * 0.6);
+        dummy.updateMatrix();
+        flowerMesh.setMatrixAt(fIdx++, dummy.matrix);
+      } else if (tile === WFC_TILES.PATH && sIdx < 520) {
+        dummy.position.set(wx, y + 0.02, wz);
+        dummy.rotation.set(0, Math.random() * Math.PI, 0);
+        dummy.scale.set(0.45 + Math.random() * 0.4, 0.8, 0.45 + Math.random() * 0.4);
+        dummy.updateMatrix();
+        slabMesh.setMatrixAt(sIdx++, dummy.matrix);
+      }
+    }
+
+    grassMesh.count = gIdx;
+    flowerMesh.count = fIdx;
+    slabMesh.count = sIdx;
+    grassMesh.instanceMatrix.needsUpdate = true;
+    flowerMesh.instanceMatrix.needsUpdate = true;
+    slabMesh.instanceMatrix.needsUpdate = true;
+
+    this.scene.add(grassMesh, flowerMesh, slabMesh);
+  }
+
+  _createTempleArch(x, z, color) {
+    const y = this.sampleHeight(x, z);
+    const gate = this.assets.buildToranaGate(x, y, z, color);
+    this.scene.add(gate);
+    this.occluders.push(gate);
+    this.physics.addCircleCollider(x - 4.5, z, 1.2);
+    this.physics.addCircleCollider(x + 4.5, z, 1.2);
+  }
+
+  _createTree(x, z) {
+    const y = this.sampleHeight(x, z);
+    const group = new THREE.Group();
+    group.position.set(x, y, z);
+
+    const trunk = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.62, 3.2, 7),
+      new THREE.MeshStandardMaterial({ color: '#5c3a21', roughness: 0.95 })
+    );
+    trunk.position.y = 1.6;
+    trunk.castShadow = true;
+    group.add(trunk);
+
+    const crown = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(2.2, 1),
+      new THREE.MeshStandardMaterial({ color: '#226b36', roughness: 0.85 })
+    );
+    crown.position.y = 4.0;
+    crown.castShadow = true;
+    group.add(crown);
+
+    this.scene.add(group);
+    this.physics.addCircleCollider(x, z, 0.95);
+  }
+
+  _createTemplePlatform(x, z, radius, color, obsidian = false) {
+    const y = this.sampleHeight(x, z);
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      map: obsidian ? this.obsidianTex : this.stoneTex,
+      roughness: 0.75,
+    });
+    const plat = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius + 1.2, 0.8, 16), mat);
+    plat.position.set(x, y + 0.1, z);
+    plat.receiveShadow = true;
+    this.scene.add(plat);
+
+    const mandala = new THREE.Mesh(
+      new THREE.PlaneGeometry(radius * 1.1, radius * 1.1),
+      new THREE.MeshBasicMaterial({ map: this.mandalaTex, transparent: true, opacity: 0.45 })
+    );
+    mandala.rotation.x = -Math.PI / 2;
+    mandala.position.set(x, y + 0.52, z);
+    this.scene.add(mandala);
+  }
+
+  _createPillar(x, z, height, color) {
+    const y = this.sampleHeight(x, z);
+    const mat = new THREE.MeshStandardMaterial({ color, map: this.stoneTex, roughness: 0.7 });
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, height, 8), mat);
+    mesh.position.set(x, y + height / 2, z);
+    mesh.castShadow = true;
+    this.scene.add(mesh);
+    this.physics.addCircleCollider(x, z, 1.1);
+  }
+
+  _createFloatingCrystal(x, z, color) {
+    const y = this.sampleHeight(x, z) + 3.2;
+    const mesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.15, 0),
+      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.6, roughness: 0.25 })
+    );
+    mesh.position.set(x, y, z);
+    this.scene.add(mesh);
+    this.animatedProps.push({ mesh, baseY: y, phase: Math.random() * 6 });
+  }
+
+  _createCavernEntrance(x, z) {
+    const y = this.sampleHeight(x, z);
+    const rock = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(4.4, 1),
+      new THREE.MeshStandardMaterial({ color: '#293241', roughness: 0.9 })
+    );
+    rock.position.set(x, y + 1.8, z - 2.5);
+    rock.scale.set(1.5, 1.0, 1.1);
+    this.scene.add(rock);
+
+    const portal = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.4, 3.6),
+      new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+    );
+    portal.position.set(x, y + 1.8, z + 0.5);
+    this.scene.add(portal);
+  }
+
+  createBarrier(id, x, z, radius, element, color) {
+    const y = this.sampleHeight(x, z);
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius, 4.5, 12),
+      new THREE.MeshStandardMaterial({
+        color,
+        emissive: color,
+        emissiveIntensity: 0.45,
+        transparent: true,
+        opacity: 0.72,
+      })
+    );
+    mesh.position.set(x, y + 2.2, z);
+    this.scene.add(mesh);
+
+    const collider = this.physics.addCircleCollider(x, z, radius, id, 'barrier');
+    const hazard = this.physics.addHazard(x, z, radius + 1.0, element, 12, id);
+    this.barriers.set(id, { id, x, z, radius, element, mesh, collider, hazard, cleared: false });
+  }
+
+  createPoisonMist(id, x, z, radius) {
+    const y = this.sampleHeight(x, z);
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius, 2.5, 16),
+      new THREE.MeshBasicMaterial({
+        color: '#22c55e',
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      })
+    );
+    mesh.position.set(x, y + 1.25, z);
+    this.scene.add(mesh);
+
+    const hazard = this.physics.addHazard(x, z, radius, 'poison', 11, id);
+    this.barriers.set(id, { id, x, z, radius, element: 'poison', mesh, collider: null, hazard, cleared: false });
+  }
+
+  clearBarrierByAstra(astraId, x, z, range = 10.5) {
+    const counterMap = {
+      agneyastra: 'ice',
+      varunastra: 'fire',
+      vayavyastra: 'poison',
+      brahmastra: 'all',
+    };
+    const targetElement = counterMap[astraId];
+    if (!targetElement) return [];
+
+    const clearedNames = [];
+    for (const b of this.barriers.values()) {
+      if (b.cleared) continue;
+      if (targetElement !== 'all' && b.element !== targetElement) continue;
+      if (Math.hypot(b.x - x, b.z - z) <= range + b.radius) {
+        b.cleared = true;
+        b.mesh.visible = false;
+        if (b.collider) this.physics.setColliderActive(b.collider, false);
+        if (b.hazard) b.hazard.active = false;
+        clearedNames.push(b.element);
+      }
+    }
+    return clearedNames;
+  }
+
+  revealFogAt(wx, wz, radius = 26) {
+    const size = this.gridSize * this.tileSize;
+    const cx = Math.floor((wx + size / 2) / this.tileSize);
+    const cz = Math.floor((wz + size / 2) / this.tileSize);
+    const rTiles = Math.ceil(radius / this.tileSize);
+    for (let dz = -rTiles; dz <= rTiles; dz++) {
+      for (let dx = -rTiles; dx <= rTiles; dx++) {
+        if (dx * dx + dz * dz > rTiles * rTiles) continue;
+        const gx = cx + dx;
+        const gz = cz + dz;
+        if (gx >= 0 && gx < this.gridSize && gz >= 0 && gz < this.gridSize) {
+          this.fogGrid[gz * this.gridSize + gx] = 1;
+        }
+      }
+    }
+  }
+
+  getCurrentRegion(x, z) {
+    for (const r of REGIONS) {
+      if (Math.hypot(x - r.x, z - r.z) <= r.radius) return r.name;
+    }
+    return 'Astral Borderlands';
+  }
+
+  isNight() {
+    return this.timeOfDay < 0.22 || this.timeOfDay > 0.78;
+  }
+
+  isDawn() {
+    return this.timeOfDay >= 0.22 && this.timeOfDay <= 0.34;
+  }
+
+  getFormattedTime() {
+    const totalMinutes = Math.floor(this.timeOfDay * 24 * 60);
+    const hrs = Math.floor(totalMinutes / 60) % 24;
+    const mins = totalMinutes % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    let phase = 'Day';
+    let icon = '☀️';
+    if (this.isNight()) {
+      phase = 'Night (Rakshasas Empowered)';
+      icon = '🌙';
+    } else if (this.isDawn()) {
+      phase = 'Dawn (Shrine Blessing)';
+      icon = '🌅';
+    } else if (this.timeOfDay > 0.68) {
+      phase = 'Dusk';
+      icon = '🌇';
+    }
+    return { text: `${phase} (${pad(hrs)}:${pad(mins)})`, icon };
+  }
+
+  update(dt) {
+    this.timeOfDay = (this.timeOfDay + dt / this.dayDurationSeconds) % 1.0;
+
+    const now = performance.now() * 0.001;
+    this.waterMat.uniforms.uTime.value = now;
+    this.lavaMat.uniforms.uTime.value = now;
+    this.grassUniforms.uWindTime.value = now;
+
+    for (let i = 0; i < this.fireLights.length; i++) {
+      const f = this.fireLights[i];
+      const flicker = 0.85 + Math.sin(now * 11 + f.phase) * 0.1 + Math.cos(now * 17 + f.phase * 2) * 0.08;
+      f.light.intensity = f.baseIntensity * flicker;
+      if (f.flame) {
+        f.flame.scale.set(1, 0.88 + flicker * 0.25, 1);
+      }
+    }
+
+    for (let i = 0; i < this.animatedProps.length; i++) {
+      const p = this.animatedProps[i];
+      p.mesh.position.y = p.baseY + Math.sin(now * 2.1 + p.phase) * 0.45;
+      p.mesh.rotation.y += dt * 0.8;
+    }
+
+    const angle = (this.timeOfDay - 0.25) * Math.PI * 2;
+    const sunHeight = Math.sin(angle);
+    const sunPos = new THREE.Vector3(Math.cos(angle) * 90, Math.max(14, Math.abs(sunHeight) * 95), 45);
+    this.sunLight.position.copy(sunPos);
+
+    if (this.sky) {
+      const skySun = new THREE.Vector3(Math.cos(angle), Math.max(-0.08, sunHeight), 0.35).normalize();
+      this.sky.material.uniforms.sunPosition.value.copy(skySun);
+    }
+
+    const dayFactor = THREE.MathUtils.clamp((sunHeight + 0.25) / 1.1, 0, 1);
+    const isNight = sunHeight < -0.05;
+    const isGolden = sunHeight >= -0.05 && sunHeight < 0.38;
+
+    if (isNight) {
+      this.sunLight.color.set('#82a8ff');
+      this.sunLight.intensity = 0.72;
+      this.hemiLight.color.set('#4c60a8');
+      this.hemiLight.groundColor.set('#1a162b');
+      this.hemiLight.intensity = 0.62;
+    } else if (isGolden) {
+      this.sunLight.color.set('#ffae63');
+      this.sunLight.intensity = 1.45;
+      this.hemiLight.color.set('#ffd59e');
+      this.hemiLight.groundColor.set('#2b1e33');
+      this.hemiLight.intensity = 0.78;
+    } else {
+      this.sunLight.color.set('#fff3d6');
+      this.sunLight.intensity = 1.75;
+      this.hemiLight.color.set('#dbeafe');
+      this.hemiLight.groundColor.set('#2a2438');
+      this.hemiLight.intensity = 0.85;
+    }
+
+    const nightFog = new THREE.Color('#14172b');
+    const dawnFog = new THREE.Color('#472e3e');
+    const dayFog = new THREE.Color('#303c59');
+    const fogColor = isNight ? nightFog : nightFog.clone().lerp(isGolden ? dawnFog : dayFog, dayFactor);
+    this.scene.background = fogColor;
+    this.scene.fog.color.copy(fogColor);
+  }
+}

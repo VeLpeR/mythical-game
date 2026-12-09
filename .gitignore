@@ -1,0 +1,18 @@
+# Dependencies & Electron build artifacts
+node_modules/
+dist/
+out/
+build/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Environment & IDE
+.env
+.env.local
+.vscode/
+.idea/
