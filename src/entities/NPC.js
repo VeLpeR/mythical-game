@@ -54,7 +54,7 @@ export class NPC {
 
   async _tryLoadCustomGLB() {
     if (!this.assets) return;
-    const loaded = await this.assets.loadGLB(`./assets/models/characters/npc_${this.id}.glb`);
+    const loaded = await this.assets.loadModelBySlug('characters', `npc_${this.id}`, { targetHeight: 1.85 });
     if (!loaded) return;
     if (this.rigRoot) this.group.remove(this.rigRoot);
     this.rigRoot = loaded.scene;
@@ -63,10 +63,28 @@ export class NPC {
     this.animSM = new AnimationStateMachine(this.rigRoot, clips);
   }
 
-  update(dt, playerPos) {
+  update(dt, playerPos, badgeState = 'available') {
     const t = performance.now() * 0.003;
     this.halo.position.y = 2.42 + Math.sin(t) * 0.1;
-    this.halo.rotation.z += dt * 1.5;
+    this.halo.rotation.z += dt * (badgeState === 'ready' ? 3.2 : 1.5);
+
+    if (badgeState === 'ready') {
+      this.halo.visible = true;
+      this.halo.material.color.set('#38bdf8');
+      this.halo.scale.setScalar(1.15 + Math.sin(t * 2.5) * 0.16);
+    } else if (badgeState === 'completed') {
+      this.halo.visible = true;
+      this.halo.material.color.set('#64748b');
+      this.halo.scale.setScalar(0.75);
+    } else if (badgeState === 'active') {
+      this.halo.visible = true;
+      this.halo.material.color.set('#fb923c');
+      this.halo.scale.setScalar(0.95);
+    } else {
+      this.halo.visible = true;
+      this.halo.material.color.set('#fde047');
+      this.halo.scale.setScalar(1.0);
+    }
 
     if (this.animSM) this.animSM.update(dt);
 

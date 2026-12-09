@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { CSM } from 'three/addons/csm/CSM.js';
 import { WFCGenerator, WFC_TILES } from './WFCGenerator.js';
 import { ProceduralTextures } from '../../assets/textures/ProceduralTextures.js';
 import { MythicShaders } from '../../assets/shaders/MythicShaders.js';
 
 export const REGIONS = [
   { id: 'gurukul', name: 'Gurukul Village', x: 0, z: 32, radius: 36, color: '#4ade80' },
+  { id: 'naga_cavern', name: 'Naga Cavern', x: -132, z: 102, radius: 26, color: '#10b981' },
   { id: 'dandaka', name: 'Dandaka Forest', x: -88, z: 72, radius: 54, color: '#22c55e' },
   { id: 'agni', name: "Agni's Volcanic Ridge", x: -98, z: -82, radius: 56, color: '#f97316' },
   { id: 'varuna', name: "Varuna's Sunken Temple", x: 96, z: 68, radius: 56, color: '#38bdf8' },
@@ -14,10 +16,12 @@ export const REGIONS = [
 ];
 
 export class WorldBuilder {
-  constructor(scene, physics, assets) {
+  constructor(scene, physics, assets, camera = null) {
     this.scene = scene;
     this.physics = physics;
     this.assets = assets;
+    this.camera = camera;
+    this.csm = null;
     this.gridSize = 76;
     this.tileSize = 5; // 76 * 5 = 380x380 world (-190 to +190)
     this.wfcGrid = null;
@@ -38,6 +42,7 @@ export class WorldBuilder {
     this.animatedProps = [];
     this.occluders = [];
     this.fireLights = [];
+    this.elevationZones = [];
     this.grassUniforms = { uWindTime: { value: 0 } };
     this.sky = null;
     this.barriers = new Map();
@@ -68,19 +73,76 @@ export class WorldBuilder {
 
     this.sunLight = new THREE.DirectionalLight('#fff1d0', 1.65);
     this.sunLight.position.set(55, 80, 45);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 320;
-    const d = 140;
-    this.sunLight.shadow.camera.left = -d;
-    this.sunLight.shadow.camera.right = d;
-    this.sunLight.shadow.camera.top = d;
-    this.sunLight.shadow.camera.bottom = -d;
-    this.scene.add(this.sunLight);
+    if (this.camera) {
+      this.csm = new CSM({
+        maxFar: 175,
+        cascades: 3,
+        mode: 'practical',
+        parent: this.scene,
+        shadowMapSize: 2048,
+        lightDirection: new THREE.Vector3(-0.55, -0.82, -0.45).normalize(),
+        lightIntensity: 1.55,
+        shadowBias: -0.00025,
+        camera: this.camera,
+      });
+      this.csm.fade = true;
+    } else {
+      this.sunLight.castShadow = true;
+      this.sunLight.shadow.mapSize.set(2048, 2048);
+      this.sunLight.shadow.bias = -0.0005;
+      this.sunLight.shadow.camera.near = 5;
+      this.sunLight.shadow.camera.far = 320;
+      const d = 140;
+      this.sunLight.shadow.camera.left = -d;
+      this.sunLight.shadow.camera.right = d;
+      this.sunLight.shadow.camera.top = d;
+      this.sunLight.shadow.camera.bottom = -d;
+      this.scene.add(this.sunLight);
+    }
 
     this.scene.fog = new THREE.FogExp2('#1d182d', 0.0046);
+  }
+
+  setupCSMSafe(mat) {
+    if (!this.csm || !mat) return;
+    if (Array.isArray(mat)) {
+      mat.forEach((m) => this.setupCSMSafe(m));
+      return;
+    }
+    if (!mat.isMeshStandardMaterial && !mat.isMeshPhysicalMaterial) return;
+    if (mat.userData?._csmApplied) return;
+    mat.userData = mat.userData || {};
+    mat.userData._csmApplied = true;
+
+    const prevCompile = mat.onBeforeCompile;
+    this.csm.setupMaterial(mat);
+    const csmCompile = mat.onBeforeCompile;
+    if (prevCompile && csmCompile) {
+      mat.onBeforeCompile = (shader, renderer) => {
+        prevCompile.call(mat, shader, renderer);
+        csmCompile.call(mat, shader, renderer);
+      };
+    }
+  }
+
+  applyCSMToScene() {
+    if (!this.csm) return;
+    this.scene.traverse((obj) => {
+      if (obj.isMesh && obj.material) {
+        this.setupCSMSafe(obj.material);
+      }
+    });
+  }
+
+  setShadowsEnabled(enabled) {
+    const on = Boolean(enabled);
+    if (this.csm) {
+      this.csm.lights.forEach((l) => {
+        l.castShadow = on;
+      });
+    } else if (this.sunLight) {
+      this.sunLight.castShadow = on;
+    }
   }
 
   _worldToGrid(wx, wz) {
@@ -169,7 +231,7 @@ export class WorldBuilder {
     this.wfcValidated = true;
   }
 
-  sampleHeight(x, z) {
+  sampleTerrainHeight(x, z) {
     let h = 0;
     const distVayu = Math.hypot(x - 98, z + 82);
     if (distVayu < 50) {
@@ -184,6 +246,40 @@ export class WorldBuilder {
       h -= Math.max(0, (40 - distVaruna) / 40) * 0.65;
     }
     return h;
+  }
+
+  sampleHeight(x, z) {
+    let h = this.sampleTerrainHeight(x, z);
+    for (let i = 0; i < this.elevationZones.length; i++) {
+      const zZone = this.elevationZones[i];
+      if (zZone.kind === 'circle') {
+        if (Math.hypot(x - zZone.x, z - zZone.z) <= zZone.radius) {
+          h = Math.max(h, zZone.topY);
+        }
+      } else {
+        const dx = x - zZone.x;
+        const dz = z - zZone.z;
+        const lx = dx * zZone.cos + dz * zZone.sin;
+        const lz = -dx * zZone.sin + dz * zZone.cos;
+        if (Math.abs(lx) <= zZone.halfW && Math.abs(lz) <= zZone.halfD) {
+          h = Math.max(h, zZone.topY);
+        }
+      }
+    }
+    return h;
+  }
+
+  _registerBridgeDeck(x, y, z, rotY, halfW = 1.9, halfD = 5.75) {
+    this.elevationZones.push({
+      kind: 'box',
+      x,
+      z,
+      halfW,
+      halfD,
+      cos: Math.cos(-rotY),
+      sin: Math.sin(-rotY),
+      topY: y + 0.24,
+    });
   }
 
   _getTileColor(tile) {
@@ -237,22 +333,57 @@ export class WorldBuilder {
       vertexColors: true,
       map: pbrTerrain.map,
       normalMap: pbrTerrain.normalMap,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalScale: new THREE.Vector2(0.95, 0.95),
       roughnessMap: pbrTerrain.roughnessMap,
       roughness: 0.9,
       metalness: 0.04,
     });
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader =
+        'varying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n' +
+        shader.vertexShader.replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`
+        );
+      shader.fragmentShader =
+        'varying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n' +
+        shader.fragmentShader.replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           float slopeAmt = clamp(1.0 - vTerrainWorldNormal.y, 0.0, 1.0);
+           vec3 cliffTint = vec3(0.26, 0.24, 0.29);
+           diffuseColor.rgb = mix(diffuseColor.rgb, cliffTint, smoothstep(0.08, 0.35, slopeAmt));
+           float lowMist = clamp(1.0 - (vTerrainWorldPos.y + 0.5) * 0.45, 0.0, 1.0);
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.88 + vec3(0.04, 0.06, 0.09), lowMist * 0.35);`
+        );
+    };
 
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     this.scene.add(mesh);
 
-    // Varuna Sunken Temple shader water plane + Deep Current Hazard
+    // Varuna Sunken Temple shader water plane + Deep Current Hazard Visuals
     const waterPlane = new THREE.Mesh(new THREE.PlaneGeometry(92, 92, 32, 32), this.waterMat);
     waterPlane.rotation.x = -Math.PI / 2;
     waterPlane.position.set(96, -0.22, 68);
     this.scene.add(waterPlane);
-    this.physics.addHazard(114, 86, 11, 'water', 10, 'varuna_whirlpool');
+
+    [
+      [114, 86, 11, 'varuna_whirlpool'],
+      [78, 86, 8.5, 'varuna_undertow'],
+    ].forEach(([wx, wz, rad, hid]) => {
+      this.physics.addHazard(wx, wz, rad, 'water', 10, hid);
+      const vortex = new THREE.Mesh(
+        new THREE.RingGeometry(rad * 0.35, rad * 0.95, 24),
+        new THREE.MeshBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+      );
+      vortex.rotation.x = -Math.PI / 2;
+      vortex.position.set(wx, -0.1, wz);
+      this.scene.add(vortex);
+      this.animatedProps.push({ mesh: vortex, baseY: -0.1, phase: wx, spinOnly: true });
+    });
 
     // Agni Volcanic Ridge shader lava pools
     const lavaOffsets = [
@@ -277,7 +408,7 @@ export class WorldBuilder {
     this._createCampfire(5.5, 30.5);
     this._createTempleArch(0, 12, '#d4a359');
 
-    // Regional Signposts at major pilgrim crossroads
+    // Regional Signposts & Pilgrim Road Brazier Waystones at major crossroads
     [
       [5, 6, 0, '#facc15'],
       [-34, 32, -0.5, '#22c55e'],
@@ -285,29 +416,47 @@ export class WorldBuilder {
       [-36, -42, 0.7, '#f97316'],
       [36, -42, -0.7, '#a78bfa'],
       [4, -84, 0, '#ef4444'],
+      [-108, 86, -0.6, '#10b981'],
     ].forEach(([sx, sz, rot, col]) => {
       const sign = this.assets.buildSignpost(sx, this.sampleHeight(sx, sz), sz, rot, col);
       this.scene.add(sign);
       this.physics.addCircleCollider(sx, sz, 0.55);
     });
 
-    // 2. Dandaka Forest Trees from WFC Grove cells
-    let treeCount = 0;
+    [
+      [0, -28, '#facc15'], [0, -64, '#ef4444'], [0, -96, '#ef4444'],
+      [-26, 32, '#4ade80'], [-52, 48, '#22c55e'],
+      [26, 32, '#38bdf8'], [52, 46, '#38bdf8'],
+      [-30, -22, '#f97316'], [-56, -46, '#f97316'],
+      [30, -22, '#a78bfa'], [56, -46, '#a78bfa'],
+    ].forEach(([bx, bz, col]) => this._createWaystoneBrazier(bx, bz, col));
+
+    // 2. Dandaka Forest Trees from WFC Grove cells (Instanced for GPU efficiency)
+    const treePositions = [];
     for (let gz = 2; gz < this.gridSize - 2; gz += 2) {
       for (let gx = 2; gx < this.gridSize - 2; gx += 2) {
-        if (this.wfcGrid[gz][gx] === WFC_TILES.GROVE && treeCount < 145) {
+        if (this.wfcGrid[gz][gx] === WFC_TILES.GROVE && treePositions.length < 145) {
           const wx = (gx - this.gridSize / 2 + 0.5) * this.tileSize;
           const wz = (gz - this.gridSize / 2 + 0.5) * this.tileSize;
           if (Math.hypot(wx, wz - 32) > 28 && Math.hypot(wx + 88, wz - 72) > 14) {
-            this._createTree(wx, wz);
-            treeCount++;
+            treePositions.push([wx, wz]);
           }
         }
       }
     }
+    this._buildInstancedTrees(treePositions);
 
-    // 3. Varuna Sunken Temple Mossy Colonnades & Gopuram
+    // 3. Varuna Sunken Temple Mossy Colonnades, Stone Causeway Bridges & Gopuram
     this._createTemplePlatform(96, 68, 17, '#7c9eb2');
+    [
+      [74, 58, Math.PI * 0.35],
+      [83, 63, Math.PI * 0.35],
+    ].forEach(([bx, bz, brot]) => {
+      const deckY = Math.max(-0.05, this.sampleTerrainHeight(bx, bz));
+      const causeway = this.assets.buildFloatingBridge(bx, deckY, bz, brot);
+      this.scene.add(causeway);
+      this._registerBridgeDeck(bx, deckY, bz, brot);
+    });
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
       const px = 96 + Math.cos(a) * 20;
@@ -326,8 +475,10 @@ export class WorldBuilder {
       [74, -68, Math.PI * 0.25],
       [83, -75, Math.PI * 0.25],
     ].forEach(([bx, bz, brot]) => {
-      const bridge = this.assets.buildFloatingBridge(bx, this.sampleHeight(bx, bz) + 0.2, bz, brot);
+      const deckY = this.sampleTerrainHeight(bx, bz) + 0.2;
+      const bridge = this.assets.buildFloatingBridge(bx, deckY, bz, brot);
       this.scene.add(bridge);
+      this._registerBridgeDeck(bx, deckY, bz, brot);
     });
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + 0.3;
@@ -336,7 +487,11 @@ export class WorldBuilder {
       this._createFloatingCrystal(fx, fz, '#a78bfa');
     }
 
-    // 5. Agni Volcanic Ridge Obsidian Monoliths
+    // 5. Agni Volcanic Ridge Obsidian Monoliths & Basalt Bridge
+    const agniDeckY = this.sampleTerrainHeight(-82, -74) + 0.15;
+    const agniBridge = this.assets.buildFloatingBridge(-82, agniDeckY, -74, Math.PI * 0.25);
+    this.scene.add(agniBridge);
+    this._registerBridgeDeck(-82, agniDeckY, -74, Math.PI * 0.25);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
       const ox = -98 + Math.cos(a) * 24;
@@ -442,13 +597,17 @@ export class WorldBuilder {
     let sIdx = 0;
 
     const pathSegments = [
-      [0, 38, 0, 12],
+      [0, 38, 0, -118],
       [-12, 25, 0, 24],
       [12, 25, 0, 24],
-      [-14, 39, 0, 32],
+      [-14, 39, -70, 56],
+      [14, 32, 70, 54],
+      [-12, 10, -76, -64],
+      [12, 10, 74, -64],
+      [-74, 58, -126, 98],
     ];
     for (const [x1, z1, x2, z2] of pathSegments) {
-      const steps = 16;
+      const steps = Math.max(14, Math.min(48, Math.round(Math.hypot(x2 - x1, z2 - z1) / 3.2)));
       for (let i = 0; i <= steps && sIdx < 520; i++) {
         const t = i / steps;
         const wx = x1 + (x2 - x1) * t + (Math.random() - 0.5) * 0.45;
@@ -510,33 +669,87 @@ export class WorldBuilder {
     this.physics.addCircleCollider(x + 4.5, z, 1.2);
   }
 
-  _createTree(x, z) {
+  _createWaystoneBrazier(x, z, colorHex = '#fbbf24') {
     const y = this.sampleHeight(x, z);
-    const group = new THREE.Group();
-    group.position.set(x, y, z);
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
 
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.42, 0.62, 3.2, 7),
-      new THREE.MeshStandardMaterial({ color: '#5c3a21', roughness: 0.95 })
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.62, 1.1, 6), this.assets.materials.sandstone);
+    plinth.position.y = 0.55;
+    plinth.castShadow = true;
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.3, 0.35, 6), this.assets.materials.gold);
+    bowl.position.y = 1.25;
+    const flame = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.26, 0),
+      new THREE.MeshBasicMaterial({ color: colorHex })
     );
-    trunk.position.y = 1.6;
-    trunk.castShadow = true;
-    group.add(trunk);
+    flame.position.y = 1.6;
+    const light = new THREE.PointLight(colorHex, 1.35, 11);
+    light.position.y = 1.85;
+    g.add(plinth, bowl, flame, light);
 
-    const crown = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(2.2, 1),
-      new THREE.MeshStandardMaterial({ color: '#226b36', roughness: 0.85 })
+    this.scene.add(g);
+    this.fireLights.push({ light, flame, baseIntensity: 1.35, phase: x * 0.4 + z * 0.2 });
+    this.physics.addCircleCollider(x, z, 0.65);
+  }
+
+  _buildInstancedTrees(positions) {
+    if (!positions.length) return;
+    const count = positions.length;
+    const dummy = new THREE.Object3D();
+
+    const rootMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.55, 0.95, 0.7, 7), this.assets.materials.timber, count);
+    const trunkMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.38, 0.58, 3.4, 7), this.assets.materials.timber, count);
+    const crownLowerMesh = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(2.35, 1),
+      new THREE.MeshStandardMaterial({ color: '#226b36', roughness: 0.85 }),
+      count
     );
-    crown.position.y = 4.0;
-    crown.castShadow = true;
-    group.add(crown);
+    const crownUpperMesh = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(1.65, 1),
+      new THREE.MeshStandardMaterial({ color: '#2e8544', roughness: 0.84 }),
+      count
+    );
+    trunkMesh.castShadow = true;
+    crownLowerMesh.castShadow = true;
+    crownUpperMesh.castShadow = true;
 
-    this.scene.add(group);
-    this.physics.addCircleCollider(x, z, 0.95);
+    for (let i = 0; i < count; i++) {
+      const [x, z] = positions[i];
+      const y = this.sampleTerrainHeight(x, z);
+
+      dummy.position.set(x, y + 0.35, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      rootMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(x, y + 1.7, z);
+      dummy.updateMatrix();
+      trunkMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(x, y + 3.7, z);
+      dummy.scale.set(1.15, 0.78, 1.15);
+      dummy.updateMatrix();
+      crownLowerMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(x + 0.25, y + 4.9, z - 0.15);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      crownUpperMesh.setMatrixAt(i, dummy.matrix);
+
+      this.physics.addCircleCollider(x, z, 0.95);
+    }
+
+    rootMesh.instanceMatrix.needsUpdate = true;
+    trunkMesh.instanceMatrix.needsUpdate = true;
+    crownLowerMesh.instanceMatrix.needsUpdate = true;
+    crownUpperMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(rootMesh, trunkMesh, crownLowerMesh, crownUpperMesh);
   }
 
   _createTemplePlatform(x, z, radius, color, obsidian = false) {
-    const y = this.sampleHeight(x, z);
+    const y = this.sampleTerrainHeight(x, z);
     const mat = new THREE.MeshStandardMaterial({
       color,
       map: obsidian ? this.obsidianTex : this.stoneTex,
@@ -546,6 +759,7 @@ export class WorldBuilder {
     plat.position.set(x, y + 0.1, z);
     plat.receiveShadow = true;
     this.scene.add(plat);
+    this.elevationZones.push({ kind: 'circle', x, z, radius, topY: y + 0.5 });
 
     const mandala = new THREE.Mesh(
       new THREE.PlaneGeometry(radius * 1.1, radius * 1.1),
@@ -580,18 +794,33 @@ export class WorldBuilder {
   _createCavernEntrance(x, z) {
     const y = this.sampleHeight(x, z);
     const rock = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(4.4, 1),
-      new THREE.MeshStandardMaterial({ color: '#293241', roughness: 0.9 })
+      new THREE.DodecahedronGeometry(4.6, 1),
+      new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.9 })
     );
-    rock.position.set(x, y + 1.8, z - 2.5);
-    rock.scale.set(1.5, 1.0, 1.1);
+    rock.position.set(x, y + 1.9, z - 3.2);
+    rock.scale.set(1.65, 1.05, 1.15);
     this.scene.add(rock);
 
+    [-4.2, 4.2].forEach((ox) => {
+      const spire = new THREE.Mesh(
+        new THREE.ConeGeometry(1.0, 4.6, 6),
+        new THREE.MeshStandardMaterial({ color: '#064e3b', roughness: 0.65 })
+      );
+      spire.position.set(x + ox, y + 2.3, z + 0.2);
+      const crystal = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.45, 0),
+        new THREE.MeshBasicMaterial({ color: '#34d399' })
+      );
+      crystal.position.set(x + ox, y + 4.9, z + 0.2);
+      this.scene.add(spire, crystal);
+      this.physics.addCircleCollider(x + ox, z + 0.2, 0.9);
+    });
+
     const portal = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.4, 3.6),
-      new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+      new THREE.PlaneGeometry(3.6, 3.8),
+      new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.48, side: THREE.DoubleSide })
     );
-    portal.position.set(x, y + 1.8, z + 0.5);
+    portal.position.set(x, y + 1.9, z - 0.5);
     this.scene.add(portal);
   }
 
@@ -617,20 +846,30 @@ export class WorldBuilder {
 
   createPoisonMist(id, x, z, radius) {
     const y = this.sampleHeight(x, z);
+    const group = new THREE.Group();
+    group.position.set(x, y, z);
+
     const mesh = new THREE.Mesh(
       new THREE.CylinderGeometry(radius, radius, 2.5, 16),
       new THREE.MeshBasicMaterial({
         color: '#22c55e',
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.3,
         depthWrite: false,
       })
     );
-    mesh.position.set(x, y + 1.25, z);
-    this.scene.add(mesh);
+    mesh.position.y = 1.25;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.82, radius, 24),
+      new THREE.MeshBasicMaterial({ color: '#4ade80', transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.12;
+    group.add(mesh, ring);
+    this.scene.add(group);
 
     const hazard = this.physics.addHazard(x, z, radius, 'poison', 11, id);
-    this.barriers.set(id, { id, x, z, radius, element: 'poison', mesh, collider: null, hazard, cleared: false });
+    this.barriers.set(id, { id, x, z, radius, element: 'poison', mesh: group, collider: null, hazard, cleared: false });
   }
 
   clearBarrierByAstra(astraId, x, z, range = 10.5) {
@@ -671,6 +910,30 @@ export class WorldBuilder {
         if (gx >= 0 && gx < this.gridSize && gz >= 0 && gz < this.gridSize) {
           this.fogGrid[gz * this.gridSize + gx] = 1;
         }
+      }
+    }
+  }
+
+  serializeFog() {
+    let hex = '';
+    for (let i = 0; i < this.fogGrid.length; i += 4) {
+      let nibble = 0;
+      for (let b = 0; b < 4 && i + b < this.fogGrid.length; b++) {
+        if (this.fogGrid[i + b]) nibble |= (1 << b);
+      }
+      hex += nibble.toString(16);
+    }
+    return hex;
+  }
+
+  deserializeFog(hex) {
+    if (typeof hex !== 'string' || !hex.length) return;
+    for (let i = 0; i < hex.length; i++) {
+      const nibble = parseInt(hex[i], 16);
+      if (Number.isNaN(nibble)) continue;
+      const base = i * 4;
+      for (let b = 0; b < 4 && base + b < this.fogGrid.length; b++) {
+        this.fogGrid[base + b] = (nibble >> b) & 1;
       }
     }
   }
@@ -729,14 +992,24 @@ export class WorldBuilder {
 
     for (let i = 0; i < this.animatedProps.length; i++) {
       const p = this.animatedProps[i];
-      p.mesh.position.y = p.baseY + Math.sin(now * 2.1 + p.phase) * 0.45;
-      p.mesh.rotation.y += dt * 0.8;
+      if (p.spinOnly) {
+        p.mesh.rotation.z += dt * 1.4;
+      } else {
+        p.mesh.position.y = p.baseY + Math.sin(now * 2.1 + p.phase) * 0.45;
+        p.mesh.rotation.y += dt * 0.8;
+      }
     }
 
     const angle = (this.timeOfDay - 0.25) * Math.PI * 2;
     const sunHeight = Math.sin(angle);
     const sunPos = new THREE.Vector3(Math.cos(angle) * 90, Math.max(14, Math.abs(sunHeight) * 95), 45);
     this.sunLight.position.copy(sunPos);
+    this.waterMat.uniforms.uSunDir.value.copy(sunPos).normalize();
+
+    if (this.csm) {
+      this.csm.lightDirection.copy(sunPos).negate().normalize();
+      this.csm.update();
+    }
 
     if (this.sky) {
       const skySun = new THREE.Vector3(Math.cos(angle), Math.max(-0.08, sunHeight), 0.35).normalize();
@@ -747,24 +1020,32 @@ export class WorldBuilder {
     const isNight = sunHeight < -0.05;
     const isGolden = sunHeight >= -0.05 && sunHeight < 0.38;
 
+    let sunCol = '#fff3d6';
+    let sunInt = 1.75;
     if (isNight) {
-      this.sunLight.color.set('#82a8ff');
-      this.sunLight.intensity = 0.72;
+      sunCol = '#82a8ff';
+      sunInt = 0.72;
       this.hemiLight.color.set('#4c60a8');
       this.hemiLight.groundColor.set('#1a162b');
       this.hemiLight.intensity = 0.62;
     } else if (isGolden) {
-      this.sunLight.color.set('#ffae63');
-      this.sunLight.intensity = 1.45;
+      sunCol = '#ffae63';
+      sunInt = 1.45;
       this.hemiLight.color.set('#ffd59e');
       this.hemiLight.groundColor.set('#2b1e33');
       this.hemiLight.intensity = 0.78;
     } else {
-      this.sunLight.color.set('#fff3d6');
-      this.sunLight.intensity = 1.75;
       this.hemiLight.color.set('#dbeafe');
       this.hemiLight.groundColor.set('#2a2438');
       this.hemiLight.intensity = 0.85;
+    }
+    this.sunLight.color.set(sunCol);
+    this.sunLight.intensity = sunInt;
+    if (this.csm) {
+      this.csm.lights.forEach((l) => {
+        l.color.set(sunCol);
+        l.intensity = sunInt;
+      });
     }
 
     const nightFog = new THREE.Color('#14172b');

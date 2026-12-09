@@ -68,10 +68,10 @@ export class Minimap {
       }
     }
 
-    // Enemies
+    // Enemies (hide daytime dormant night-ambushers)
     ctx.fillStyle = '#ef4444';
     for (const e of enemies) {
-      if (!e.alive) continue;
+      if (!e.alive || (e.ambushNight && !e.group.visible)) continue;
       const p = this._worldToCanvas(e.position.x, e.position.z, W);
       ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
     }
@@ -123,6 +123,15 @@ export class Minimap {
       ctx.stroke();
     }
 
+    // Cardinal Compass Markers on Minimap
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.85)';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('N', W / 2, 10);
+    ctx.fillText('S', W / 2, H - 3);
+    ctx.fillText('W', 7, H / 2 + 3);
+    ctx.fillText('E', W - 7, H / 2 + 3);
+
     // Player
     const pp = this._worldToCanvas(player.position.x, player.position.z, W);
     ctx.fillStyle = '#ffffff';
@@ -149,10 +158,10 @@ export class Minimap {
     return palette[tile] || '#3f6234';
   }
 
-  openWorldMap(world, player, interactables) {
+  openWorldMap(world, player, interactables, npcs = [], waypoint = null, sideWaypoints = []) {
     this.isOpen = true;
     this._shrinesRef = interactables.shrines;
-    this.renderWorldMap(world, player, interactables);
+    this.renderWorldMap(world, player, interactables, npcs, waypoint, sideWaypoints);
     this.mapOverlay.classList.remove('hidden');
   }
 
@@ -161,7 +170,7 @@ export class Minimap {
     this.mapOverlay.classList.add('hidden');
   }
 
-  renderWorldMap(world, player, interactables) {
+  renderWorldMap(world, player, interactables, npcs = [], waypoint = null, sideWaypoints = []) {
     const ctx = this.worldCtx;
     const W = this.worldCanvas.width;
     const H = this.worldCanvas.height;
@@ -207,6 +216,49 @@ export class Minimap {
       ctx.fillStyle = '#fff';
       ctx.font = '10px sans-serif';
       ctx.fillText(s.discovered ? `🔥 ${s.name}` : 'Undiscovered Shrine', p.x, p.y + 18);
+    }
+
+    // NPCs
+    for (const npc of npcs) {
+      const p = this._worldToCanvas(npc.position.x, npc.position.z, W);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 5);
+      ctx.lineTo(p.x + 5, p.y);
+      ctx.lineTo(p.x, p.y + 5);
+      ctx.lineTo(p.x - 5, p.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#bae6fd';
+      ctx.font = '10px sans-serif';
+      ctx.fillText(npc.name.split(' ')[0], p.x, p.y - 8);
+    }
+
+    // Main Story & Side Quest Waypoints
+    if (waypoint) {
+      const wp = this._worldToCanvas(waypoint.x, waypoint.z, W);
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(wp.x, wp.y, 11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#fde047';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.fillText(`★ ${waypoint.label}`, wp.x, wp.y - 14);
+    }
+
+    for (const sw of sideWaypoints) {
+      const sp = this._worldToCanvas(sw.x, sw.z, W);
+      ctx.fillStyle = sw.color || '#34d399';
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = sw.color || '#a7f3d0';
+      ctx.font = '10px sans-serif';
+      ctx.fillText(sw.label, sp.x, sp.y - 9);
     }
 
     // Player marker

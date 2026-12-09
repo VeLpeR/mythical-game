@@ -26,13 +26,71 @@ export class UIManager {
     this.btnPauseFullscreen = document.getElementById('btn-pause-fullscreen');
     this.btnPauseExit = document.getElementById('btn-pause-exit');
 
+    this.settingVolume = document.getElementById('setting-volume');
+    this.settingBloom = document.getElementById('setting-bloom');
+    this.settingGtao = document.getElementById('setting-gtao');
+    this.settingOts = document.getElementById('setting-ots');
+    this.settingShadows = document.getElementById('setting-shadows');
+    this.settingDpr = document.getElementById('setting-dpr');
+
     this.isJournalOpen = false;
     this.isEndingOpen = false;
     this.isPauseOpen = false;
+    this.onSettingsChanged = null;
 
     this.btnCloseJournal.addEventListener('click', () => this.closeJournal());
     this.btnContinueFree.addEventListener('click', () => this.closeEnding());
     this.btnPauseResume.addEventListener('click', () => this.closePause());
+    this._initSettings();
+  }
+
+  _initSettings() {
+    this.settings = { volume: 0.36, bloom: true, gtao: true, ots: true, shadows: true, dpr: 2 };
+    try {
+      const saved = localStorage.getItem('astra_settings_v1');
+      if (saved) Object.assign(this.settings, JSON.parse(saved));
+    } catch {
+      // Ignore storage failures
+    }
+
+    if (this.settingVolume) this.settingVolume.value = String(Math.round(this.settings.volume * 100));
+    if (this.settingBloom) this.settingBloom.checked = Boolean(this.settings.bloom);
+    if (this.settingGtao) this.settingGtao.checked = Boolean(this.settings.gtao);
+    if (this.settingOts) this.settingOts.checked = Boolean(this.settings.ots);
+    if (this.settingShadows) this.settingShadows.checked = Boolean(this.settings.shadows);
+    if (this.settingDpr) this.settingDpr.value = String(this.settings.dpr);
+
+    const emit = () => {
+      this.settings.volume = this.settingVolume ? Number(this.settingVolume.value) / 100 : 0.36;
+      this.settings.bloom = this.settingBloom ? this.settingBloom.checked : true;
+      this.settings.gtao = this.settingGtao ? this.settingGtao.checked : true;
+      this.settings.ots = this.settingOts ? this.settingOts.checked : true;
+      this.settings.shadows = this.settingShadows ? this.settingShadows.checked : true;
+      this.settings.dpr = this.settingDpr ? Number(this.settingDpr.value) : 2;
+      try {
+        localStorage.setItem('astra_settings_v1', JSON.stringify(this.settings));
+      } catch {
+        // Ignore storage failures
+      }
+      if (this.onSettingsChanged) this.onSettingsChanged(this.settings);
+    };
+
+    this.settingVolume?.addEventListener('input', emit);
+    this.settingBloom?.addEventListener('change', emit);
+    this.settingGtao?.addEventListener('change', emit);
+    this.settingOts?.addEventListener('change', emit);
+    this.settingShadows?.addEventListener('change', emit);
+    this.settingDpr?.addEventListener('change', emit);
+  }
+
+  syncOtsCheckbox(enabled) {
+    this.settings.ots = Boolean(enabled);
+    if (this.settingOts) this.settingOts.checked = Boolean(enabled);
+    try {
+      localStorage.setItem('astra_settings_v1', JSON.stringify(this.settings));
+    } catch {
+      // Ignore storage failures
+    }
   }
 
   openPause() {
@@ -123,7 +181,7 @@ export class UIManager {
     this.endingStats.innerHTML = `
       <div><strong>Final Dharma Alignment:</strong> ${player.dharma}</div>
       <div><strong>Unlocked Astras:</strong> ${player.unlockedAstras.length}/4</div>
-      <div><strong>Weapons Owned:</strong> ${player.unlockedWeapons.length}/4</div>
+      <div><strong>Weapons Owned:</strong> ${player.unlockedWeapons.length}/5</div>
       <div><strong>Surya-Kavacha Forged:</strong> ${player.hasKavacha ? 'Yes' : 'No'}</div>
     `;
     this.endingOverlay.classList.remove('hidden');

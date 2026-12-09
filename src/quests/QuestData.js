@@ -69,7 +69,7 @@ export const DIALOGUE_TREES = {
               : ctx.dharma <= -25
               ? 'Dark fury surrounds you—your melee strikes burn fiercely, though sages watch warily.'
               : 'Walk steadily between compassion and strength.';
-          return `${alignment} Recover the 3 Celestial Anchors from Agni's Ridge (NW), Varuna's Temple (SE), and Vayu's Cliffs (NE).`;
+          return `${alignment} Recover the 3 Celestial Anchors from Agni's Ridge (NW), Varuna's Temple (SE), and Vayu's Cliffs (NE). Seek Tvashta east of Gurukul, Kesari in Dandaka Forest, and Vasuki near the SW cavern for mythic relics.`;
         },
         choices: [{ label: 'I will restore the Anchors.', close: true }],
       },
@@ -89,21 +89,21 @@ export const DIALOGUE_TREES = {
     role: "Vishwakarma's Disciple",
     getStartNode(ctx) {
       if (ctx.sideQuests.kavacha === 'completed') return 'done';
-      if (ctx.player.meteoriteOre >= 3 && ctx.interactables.solarSolved) return 'ready_forge';
+      if (ctx.player.meteoriteOre >= 3 && ctx.interactables.solarSolved && ctx.flags.solarGuardianDefeated) return 'ready_forge';
       return 'offer';
     },
     nodes: {
       offer: {
         getDynamicText(ctx) {
-          return `I can forge the legendary Sun-Forged Armor (Surya-Kavacha), reducing all damage by 35%! Bring me 3 Meteorite Ores (${ctx.player.meteoriteOre}/3) and align the 3 Sun Mirrors just north-east of here (${ctx.interactables.solarSolved ? 'Aligned!' : 'Not yet aligned'}).`;
+          return `I can forge the legendary Sun-Forged Armor (Surya-Kavacha), reducing incoming damage by 35% and boosting weapon damage by 15%! Collect 3 Meteorite Ores (${ctx.player.meteoriteOre}/3), align the 3 Sun Mirrors NE of here (${ctx.interactables.solarSolved ? 'Aligned!' : 'Not aligned'}), and slay the Eclipse Sentinel Surya-Graha (${ctx.flags.solarGuardianDefeated ? 'Defeated!' : 'Guarding Mirrors'}).`;
         },
         choices: [
           { label: '[Dharma] "I shall restore Surya’s light patiently." (+15 Dharma)', dharma: 15, action: 'start_kavacha', close: true },
-          { label: 'I will gather the star-metal.', action: 'start_kavacha', close: true },
+          { label: 'I will gather the star-metal and clear the mirrors.', action: 'start_kavacha', close: true },
         ],
       },
       ready_forge: {
-        text: 'Marvelous! The star-ore glows and the Sun Mirrors focus Surya’s beam! Shall I forge your Surya-Kavacha now?',
+        text: 'Marvelous! The star-ore glows, the Sun Mirrors focus Surya’s beam, and the Eclipse Sentinel is vanquished! Shall I forge your Surya-Kavacha now?',
         choices: [
           { label: 'Forge Surya-Kavacha!', action: 'complete_kavacha', close: true },
         ],
@@ -151,12 +151,14 @@ export const DIALOGUE_TREES = {
     role: 'Naga Seer',
     getStartNode(ctx) {
       if (ctx.sideQuests.naga === 'completed') return 'done';
-      if (ctx.flags.takshakaDefeated) return 'claim';
+      if (ctx.flags.nagaCavernEntered && ctx.flags.takshakaDefeated) return 'claim';
       return 'offer';
     },
     nodes: {
       offer: {
-        text: 'Deep in the Naga Cavern to the south-west lies poison mist and the corrupted serpent Takshaka-Spawn. Clear the mist with Vayavyastra or brave the venom to defeat him and claim the Nagastra Twin Blades.',
+        getDynamicText(ctx) {
+          return `Deep in the Naga Cavern to the south-west (${ctx.flags.nagaCavernEntered ? 'Cavern Entered!' : 'Not yet entered'}) lies poison mist and the corrupted serpent Takshaka-Spawn (${ctx.flags.takshakaDefeated ? 'Defeated!' : 'Alive'}). Brave the venom hazards and defeat him to claim the Nagastra Twin Blades!`;
+        },
         choices: [
           { label: '[Dharma] "I will free your kin from madness." (+15 Dharma)', dharma: 15, action: 'start_naga', close: true },
           { label: '[Adharma] "Their venom blades belong to me." (-15 Dharma)', dharma: -15, action: 'start_naga', close: true },

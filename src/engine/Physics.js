@@ -11,11 +11,38 @@ export class PhysicsSystem {
     this.hazards = [];   // { id, x, z, radius, element, damagePerSec, active }
     this.heightSampler = () => 0;
 
+    this.cellSize = 10;
+    this._spatialGrid = new Map();
+    this._queryStamp = 1;
+
     this.rapierReady = false;
     this.rapierWorld = null;
     this.charController = null;
     this.playerCollider = null;
     this.playerBody = null;
+  }
+
+  _cellKey(cx, cz) {
+    return `${cx},${cz}`;
+  }
+
+  _insertColliderIntoGrid(col) {
+    const pad = col.radius + 1;
+    const minX = Math.floor((col.x - pad) / this.cellSize);
+    const maxX = Math.floor((col.x + pad) / this.cellSize);
+    const minZ = Math.floor((col.z - pad) / this.cellSize);
+    const maxZ = Math.floor((col.z + pad) / this.cellSize);
+    for (let cz = minZ; cz <= maxZ; cz++) {
+      for (let cx = minX; cx <= maxX; cx++) {
+        const key = this._cellKey(cx, cz);
+        let bucket = this._spatialGrid.get(key);
+        if (!bucket) {
+          bucket = [];
+          this._spatialGrid.set(key, bucket);
+        }
+        bucket.push(col);
+      }
+    }
   }
 
   async initRapier(startX = 0, startZ = 26) {
@@ -68,8 +95,9 @@ export class PhysicsSystem {
   }
 
   addCircleCollider(x, z, radius, id = null, type = 'solid') {
-    const col = { id, x, z, radius, type, active: true };
+    const col = { id, x, z, radius, type, active: true, _stamp: 0 };
     this.colliders.push(col);
+    this._insertColliderIntoGrid(col);
     if (this.rapierReady) this._addRapierStaticCylinder(col);
     return col;
   }
@@ -114,19 +142,34 @@ export class PhysicsSystem {
     if (pos.z < -limit) pos.z = -limit;
     if (pos.z > limit) pos.z = limit;
 
-    for (let i = 0; i < this.colliders.length; i++) {
-      const c = this.colliders[i];
-      if (!c.active) continue;
-      if (ignoreBarriers && c.type === 'barrier') continue;
-      const dx = pos.x - c.x;
-      const dz = pos.z - c.z;
-      const minDist = radius + c.radius;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < minDist * minDist) {
-        const dist = Math.sqrt(distSq) || 0.0001;
-        const push = minDist - dist;
-        pos.x += (dx / dist) * push;
-        pos.z += (dz / dist) * push;
+    const stamp = ++this._queryStamp;
+    const searchPad = radius + 5;
+    const minX = Math.floor((pos.x - searchPad) / this.cellSize);
+    const maxX = Math.floor((pos.x + searchPad) / this.cellSize);
+    const minZ = Math.floor((pos.z - searchPad) / this.cellSize);
+    const maxZ = Math.floor((pos.z + searchPad) / this.cellSize);
+
+    for (let cz = minZ; cz <= maxZ; cz++) {
+      for (let cx = minX; cx <= maxX; cx++) {
+        const bucket = this._spatialGrid.get(this._cellKey(cx, cz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const c = bucket[i];
+          if (c._stamp === stamp) continue;
+          c._stamp = stamp;
+          if (!c.active) continue;
+          if (ignoreBarriers && c.type === 'barrier') continue;
+          const dx = pos.x - c.x;
+          const dz = pos.z - c.z;
+          const minDist = radius + c.radius;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < minDist * minDist) {
+            const dist = Math.sqrt(distSq) || 0.0001;
+            const push = minDist - dist;
+            pos.x += (dx / dist) * push;
+            pos.z += (dz / dist) * push;
+          }
+        }
       }
     }
 

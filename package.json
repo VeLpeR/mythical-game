@@ -7,6 +7,7 @@
   "scripts": {
     "start": "electron .",
     "serve": "python -m http.server 8080",
+    "test": "node --test tests/run-tests.mjs",
     "fetch:models": "node scripts/fetch-cc0-models.mjs",
     "build:exe": "electron-builder --win"
   },
@@ -47,5 +48,8 @@
         }
       ]
     }
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
   }
 }

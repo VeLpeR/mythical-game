@@ -78,18 +78,44 @@ export class InteractableManager {
     pickupCoords.forEach(([kind, x, z], i) => this.spawnPickup(kind, x, z, world, `pick_${i}`));
   }
 
-  cleanseTotemsInRange(x, z, range = 3.8) {
+  cleanseTotemsInRange(x, z, range = 4.2) {
     let newlyCleaned = 0;
     for (const t of this.totems) {
       if (t.cleansed) continue;
       if (Math.hypot(t.x - x, t.z - z) <= range) {
-        t.cleansed = true;
-        t.mesh.material.emissive.set('#22c55e');
-        t.mesh.material.color.set('#166534');
+        this.applyTotemCleansedVisual(t);
         newlyCleaned++;
       }
     }
     return newlyCleaned;
+  }
+
+  applyTotemCleansedVisual(t) {
+    t.cleansed = true;
+    t.mesh.material.emissive.set('#22c55e');
+    t.mesh.material.color.set('#166534');
+    if (t.crystal) {
+      t.crystal.material.color.set('#4ade80');
+      t.crystal.material.emissive.set('#22c55e');
+    }
+  }
+
+  applySolarSolvedVisuals() {
+    this.solarSolved = true;
+    this.mirrors.forEach((m) => {
+      m.angleStep = m.targetAngle;
+      m.disc.rotation.z = (m.angleStep * Math.PI) / 2;
+      m.disc.material.emissive.set('#fef08a');
+      if (m.beam) m.beam.material.color.set('#fef08a');
+    });
+  }
+
+  applyMantraSolvedVisuals() {
+    this.mantraSolved = true;
+    this.mantraPillars.forEach((p) => {
+      p.active = true;
+      p.mesh.material.emissive.set('#fde047');
+    });
   }
 
   _createShrine(spec, world) {
@@ -137,24 +163,39 @@ export class InteractableManager {
     const group = new THREE.Group();
     group.position.set(spec.x, y, spec.z);
 
-    const stand = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.45, 0.7, 1.2, 8),
-      new THREE.MeshStandardMaterial({ color: '#92400e', metalness: 0.5 })
+    const plinth = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.95, 1.15, 0.35, 8),
+      new THREE.MeshStandardMaterial({ color: '#786248', roughness: 0.75 })
     );
-    stand.position.y = 0.6;
+    plinth.position.y = 0.18;
+    group.add(plinth);
+
+    const stand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.35, 0.55, 1.2, 8),
+      new THREE.MeshStandardMaterial({ color: '#92400e', metalness: 0.55 })
+    );
+    stand.position.y = 0.85;
     group.add(stand);
 
     const disc = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.95, 0.95, 0.14, 16),
-      new THREE.MeshStandardMaterial({ color: '#fde047', metalness: 0.9, roughness: 0.15, emissive: '#ca8a04', emissiveIntensity: 0.35 })
+      new THREE.CylinderGeometry(0.95, 0.95, 0.16, 16),
+      new THREE.MeshStandardMaterial({ color: '#fde047', metalness: 0.9, roughness: 0.15, emissive: '#ca8a04', emissiveIntensity: 0.45 })
     );
     disc.rotation.x = Math.PI / 2;
-    disc.position.y = 1.65;
+    disc.position.y = 1.8;
     group.add(disc);
 
+    // Directional solar beam indicator showing mirror alignment
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.06, 3.2, 6),
+      new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.78 })
+    );
+    beam.position.set(0, 1.6, 0);
+    disc.add(beam);
+
     this.scene.add(group);
-    this.physics.addCircleCollider(spec.x, spec.z, 0.8);
-    this.mirrors.push({ ...spec, y, angleStep: 0, group, disc });
+    this.physics.addCircleCollider(spec.x, spec.z, 0.95);
+    this.mirrors.push({ ...spec, y, angleStep: 0, group, disc, beam });
   }
 
   _createMantraPillar(spec, world) {
@@ -169,25 +210,55 @@ export class InteractableManager {
 
   _createOre(spec, world) {
     const y = world.sampleHeight(spec.x, spec.z);
-    const mesh = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(0.9, 0),
-      new THREE.MeshStandardMaterial({ color: '#fbbf24', emissive: '#ea580c', emissiveIntensity: 0.55, metalness: 0.7 })
+    const group = new THREE.Group();
+    group.position.set(spec.x, y, spec.z);
+
+    const crater = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.15, 1.45, 0.35, 8),
+      new THREE.MeshStandardMaterial({ color: '#292524', roughness: 0.9 })
     );
-    mesh.position.set(spec.x, y + 0.7, spec.z);
-    this.scene.add(mesh);
-    this.ores.push({ ...spec, y, mesh, collected: false });
+    crater.position.y = 0.18;
+    const core = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.82, 0),
+      new THREE.MeshStandardMaterial({ color: '#fbbf24', emissive: '#ea580c', emissiveIntensity: 0.65, metalness: 0.75 })
+    );
+    core.position.y = 0.78;
+    const shard = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.45, 0),
+      new THREE.MeshBasicMaterial({ color: '#fef08a' })
+    );
+    shard.position.set(0.45, 1.1, 0.2);
+    group.add(crater, core, shard);
+
+    this.scene.add(group);
+    this.ores.push({ ...spec, y, mesh: group, collected: false });
   }
 
   _createTotem(spec, world) {
     const y = world.sampleHeight(spec.x, spec.z);
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1.1, 2.8, 1.1),
-      new THREE.MeshStandardMaterial({ color: '#7f1d1d', emissive: '#dc2626', emissiveIntensity: 0.6 })
+    const group = new THREE.Group();
+    group.position.set(spec.x, y, spec.z);
+
+    const base = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.5, 1.5),
+      new THREE.MeshStandardMaterial({ color: '#272030', roughness: 0.85 })
     );
-    mesh.position.set(spec.x, y + 1.4, spec.z);
-    this.scene.add(mesh);
-    this.physics.addCircleCollider(spec.x, spec.z, 0.9, spec.id);
-    this.totems.push({ ...spec, y, mesh, cleansed: false });
+    base.position.y = 0.25;
+    const pillarMat = new THREE.MeshStandardMaterial({ color: '#7f1d1d', emissive: '#dc2626', emissiveIntensity: 0.6 });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.5, 0.95), pillarMat);
+    mesh.position.y = 1.5;
+    mesh.castShadow = true;
+
+    const crystal = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.55, 0),
+      new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.1 })
+    );
+    crystal.position.y = 3.25;
+
+    group.add(base, mesh, crystal);
+    this.scene.add(group);
+    this.physics.addCircleCollider(spec.x, spec.z, 0.95, spec.id);
+    this.totems.push({ ...spec, y, group, mesh, crystal, cleansed: false });
   }
 
   spawnPickup(kind, x, z, world, id = null) {
@@ -250,10 +321,13 @@ export class InteractableManager {
   rotateMirror(mirror) {
     mirror.angleStep = (mirror.angleStep + 1) % 4;
     mirror.disc.rotation.z = (mirror.angleStep * Math.PI) / 2;
+    const isMatched = mirror.angleStep === mirror.targetAngle;
+    mirror.disc.material.emissive.set(isMatched ? '#fde047' : '#ca8a04');
+    if (mirror.beam) mirror.beam.material.color.set(isMatched ? '#fef08a' : '#fb923c');
+
     const allAligned = this.mirrors.every((m) => m.angleStep === m.targetAngle);
     if (allAligned) {
-      this.solarSolved = true;
-      this.mirrors.forEach((m) => m.disc.material.emissive.set('#fef08a'));
+      this.applySolarSolvedVisuals();
       return true;
     }
     return false;

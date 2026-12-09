@@ -12,6 +12,7 @@ export class AudioEngine {
     this.droneGain = null;
     this.droneFilter = null;
     this.muted = false;
+    this.volumeLevel = 0.36;
     this.initialized = false;
     this.inCombat = false;
     this.inBossArena = false;
@@ -53,7 +54,7 @@ export class AudioEngine {
 
     this.ctx = new AudioCtx();
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.value = this.muted ? 0 : 0.36;
+    this.masterGain.gain.value = this.muted ? 0 : this.volumeLevel;
     this.masterGain.connect(this.ctx.destination);
 
     this.droneFilter = this.ctx.createBiquadFilter();
@@ -99,9 +100,16 @@ export class AudioEngine {
   toggleMute() {
     this.muted = !this.muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.36, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volumeLevel, this.ctx.currentTime, 0.05);
     }
     return this.muted;
+  }
+
+  setMasterVolume(vol) {
+    this.volumeLevel = Math.max(0, Math.min(1, Number(vol) || 0));
+    if (this.masterGain && this.ctx && !this.muted) {
+      this.masterGain.gain.setTargetAtTime(this.volumeLevel, this.ctx.currentTime, 0.05);
+    }
   }
 
   update(dt, inCombat, inBossArena = false) {

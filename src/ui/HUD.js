@@ -26,6 +26,12 @@ export class HUD {
     this.bossArmorTrack = document.getElementById('boss-armor-track');
     this.bossArmorBar = document.getElementById('boss-armor-bar');
 
+    this.targetHud = document.getElementById('target-hud');
+    this.targetName = document.getElementById('target-name');
+    this.targetHpBar = document.getElementById('target-hp-bar');
+    this.targetArmorTrack = document.getElementById('target-armor-track');
+    this.targetArmorBar = document.getElementById('target-armor-bar');
+
     this.qtTitle = document.getElementById('qt-title');
     this.qtObj = document.getElementById('qt-obj');
     this.interactPrompt = document.getElementById('interact-prompt');
@@ -58,7 +64,7 @@ export class HUD {
     }, durationMs);
   }
 
-  update(player, world, questManager, interactables, activeBoss, nearestPrompt, fps) {
+  update(player, world, questManager, interactables, activeBoss, nearestPrompt, fps, focusTarget = null) {
     // Vitals
     this.hpBar.style.width = `${(player.hp / player.maxHp) * 100}%`;
     this.hpText.textContent = `${Math.ceil(player.hp)}/${player.maxHp}`;
@@ -86,7 +92,7 @@ export class HUD {
     // Boss Bar
     if (activeBoss && activeBoss.alive && activeBoss.activeEncounter) {
       this.bossHud.classList.remove('hidden');
-      this.bossName.textContent = activeBoss.id === 'mahasura' ? `${activeBoss.name} — Phase ${activeBoss.phase}` : activeBoss.name;
+      this.bossName.textContent = activeBoss.phase > 1 ? `${activeBoss.name} — Phase ${activeBoss.phase}` : activeBoss.name;
       this.bossHpBar.style.width = `${(activeBoss.hp / activeBoss.maxHp) * 100}%`;
       if (activeBoss.maxArmor > 0 && activeBoss.armor > 0) {
         this.bossArmorTrack.classList.remove('hidden');
@@ -96,6 +102,24 @@ export class HUD {
       }
     } else {
       this.bossHud.classList.add('hidden');
+    }
+
+    // Hovered / Locked Non-Boss Target Bar
+    if (this.targetHud) {
+      const showEnemy = focusTarget && focusTarget.alive && focusTarget !== activeBoss && focusTarget.maxHp;
+      if (showEnemy) {
+        this.targetHud.classList.remove('hidden');
+        this.targetName.textContent = focusTarget.name;
+        this.targetHpBar.style.width = `${Math.max(0, (focusTarget.hp / focusTarget.maxHp) * 100)}%`;
+        if (focusTarget.maxArmor > 0 && focusTarget.armor > 0) {
+          this.targetArmorTrack.classList.remove('hidden');
+          this.targetArmorBar.style.width = `${(focusTarget.armor / focusTarget.maxArmor) * 100}%`;
+        } else {
+          this.targetArmorTrack.classList.add('hidden');
+        }
+      } else {
+        this.targetHud.classList.add('hidden');
+      }
     }
 
     // Quest Tracker

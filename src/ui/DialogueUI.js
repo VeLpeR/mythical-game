@@ -11,6 +11,18 @@ export class DialogueUI {
     this.onChoiceComplete = onChoiceComplete;
     this._currentTree = null;
     this._ctx = null;
+
+    window.addEventListener('keydown', (e) => {
+      if (!this.isOpen) return;
+      const m = /^Digit([1-9])$/.exec(e.code);
+      if (!m) return;
+      const idx = Number(m[1]) - 1;
+      const btns = this.choicesEl.querySelectorAll('button');
+      if (btns[idx]) {
+        e.preventDefault();
+        btns[idx].click();
+      }
+    });
   }
 
   start(dialogueId, ctx) {

@@ -9,7 +9,9 @@ export class QuestManager {
     this.flags = {
       spokenAcharya: false,
       vanguardDefeated: false,
+      solarGuardianDefeated: false,
       kumbhaDefeated: false,
+      nagaCavernEntered: false,
       takshakaDefeated: false,
       mahasuraDefeated: false,
     };
@@ -49,14 +51,29 @@ export class QuestManager {
 
     const sideLines = [];
     if (this.sideQuests.kavacha === 'active') {
-      sideLines.push(`• Surya-Kavacha: ${player.meteoriteOre}/3 Ore, Mirrors ${interactables.solarSolved ? 'Aligned' : 'Unaligned'}`);
+      const ready = player.meteoriteOre >= 3 && interactables.solarSolved && this.flags.solarGuardianDefeated;
+      sideLines.push(
+        ready
+          ? '• Surya-Kavacha: Ready! Return to Tvashta (E of Gurukul)'
+          : `• Surya-Kavacha: ${player.meteoriteOre}/3 Ore | Mirrors ${interactables.solarSolved ? '✓' : '✗'} | Sentinel ${this.flags.solarGuardianDefeated ? '✓' : '✗'}`
+      );
     }
     if (this.sideQuests.vanara === 'active') {
       const totems = interactables.totems.filter((t) => t.cleansed).length;
-      sideLines.push(`• Vanara Mace: ${totems}/3 Totems, Boss ${this.flags.kumbhaDefeated ? 'Slain' : 'Alive'}`);
+      const ready = totems >= 3 && this.flags.kumbhaDefeated;
+      sideLines.push(
+        ready
+          ? '• Vajra-Gada: Ready! Return to Kesari (Dandaka Forest)'
+          : `• Vajra-Gada: ${totems}/3 Totems | Kumbha ${this.flags.kumbhaDefeated ? '✓' : '✗'}`
+      );
     }
     if (this.sideQuests.naga === 'active') {
-      sideLines.push(`• Nagastra: ${this.flags.takshakaDefeated ? 'Return to Vasuki-Duta' : 'Slay Takshaka-Spawn (SW Cavern)'}`);
+      const ready = this.flags.nagaCavernEntered && this.flags.takshakaDefeated;
+      sideLines.push(
+        ready
+          ? '• Nagastra: Ready! Return to Vasuki-Duta'
+          : `• Nagastra: Cavern ${this.flags.nagaCavernEntered ? '✓' : '✗'} | Takshaka ${this.flags.takshakaDefeated ? '✓' : '✗'}`
+      );
     }
 
     if (sideLines.length > 0) {
@@ -89,6 +106,8 @@ export class QuestManager {
         if (ore) out.push({ x: ore.x, z: ore.z, color: '#fbbf24', label: 'Meteorite Ore' });
       } else if (!interactables.solarSolved) {
         out.push({ x: 56, z: 12, color: '#fbbf24', label: 'Sun Mirrors' });
+      } else if (!this.flags.solarGuardianDefeated) {
+        out.push({ x: 56, z: 18, color: '#fbbf24', label: 'Eclipse Sentinel' });
       } else {
         out.push({ x: 36, z: 30, color: '#fbbf24', label: 'Tvashta' });
       }
@@ -100,15 +119,43 @@ export class QuestManager {
       else out.push({ x: -68, z: 58, color: '#34d399', label: 'Kesari' });
     }
     if (this.sideQuests.naga === 'active') {
-      if (!this.flags.takshakaDefeated) out.push({ x: -132, z: 102, color: '#2dd4bf', label: 'Takshaka' });
+      if (!this.flags.takshakaDefeated || !this.flags.nagaCavernEntered) out.push({ x: -132, z: 102, color: '#2dd4bf', label: 'Takshaka' });
       else out.push({ x: -114, z: 90, color: '#2dd4bf', label: 'Vasuki' });
     }
     return out;
   }
 
+  getNPCBadgeState(npcId, player, interactables) {
+    if (npcId === 'acharya') {
+      if (this.storyAct === 1 && this.flags.vanguardDefeated) return 'ready';
+      if (this.storyAct === 1 && !this.flags.spokenAcharya) return 'available';
+      return this.storyAct === 4 ? 'completed' : 'active';
+    }
+    if (npcId === 'tvashta') {
+      if (this.sideQuests.kavacha === 'completed') return 'completed';
+      if (player.meteoriteOre >= 3 && interactables.solarSolved && this.flags.solarGuardianDefeated) return 'ready';
+      return this.sideQuests.kavacha;
+    }
+    if (npcId === 'kesari') {
+      if (this.sideQuests.vanara === 'completed') return 'completed';
+      const totems = interactables.totems.filter((t) => t.cleansed).length;
+      if (totems >= 3 && this.flags.kumbhaDefeated) return 'ready';
+      return this.sideQuests.vanara;
+    }
+    if (npcId === 'vasuki') {
+      if (this.sideQuests.naga === 'completed') return 'completed';
+      if (this.flags.nagaCavernEntered && this.flags.takshakaDefeated) return 'ready';
+      return this.sideQuests.naga;
+    }
+    return 'available';
+  }
+
   getJournalEntries(player, interactables) {
     const tracker = this.getActiveTrackerText(player, interactables);
     const cleanedTotems = interactables.totems.filter((t) => t.cleansed).length;
+    const kavachaReady = player.meteoriteOre >= 3 && interactables.solarSolved && this.flags.solarGuardianDefeated;
+    const vanaraReady = cleanedTotems >= 3 && this.flags.kumbhaDefeated;
+    const nagaReady = this.flags.nagaCavernEntered && this.flags.takshakaDefeated;
     return [
       {
         title: `Main Story — ${tracker.title}`,
@@ -116,19 +163,31 @@ export class QuestManager {
         desc: tracker.obj,
       },
       {
-        title: 'Quest of the Sun-Forged Armor (Kavacha)',
-        status: this.sideQuests.kavacha === 'completed' ? 'Completed' : `${player.meteoriteOre}/3 Ore | Mirrors: ${interactables.solarSolved ? 'Aligned' : 'Unaligned'}`,
-        desc: 'Speak with Tvashta (E of Gurukul). Forge Surya-Kavacha (-35% dmg taken).',
+        title: 'Quest of the Sun-Forged Armor (Surya-Kavacha)',
+        status: this.sideQuests.kavacha === 'completed'
+          ? 'Completed'
+          : kavachaReady
+          ? 'Ready to Claim (Tvashta)'
+          : `${this.sideQuests.kavacha === 'active' ? 'Active: ' : ''}${player.meteoriteOre}/3 Ore | Mirrors ${interactables.solarSolved ? 'Aligned' : 'Unaligned'} | Sentinel ${this.flags.solarGuardianDefeated ? 'Slain' : 'Alive'}`,
+        desc: 'Speak with Tvashta (E of Gurukul). Gather 3 Meteorite Ores, align the 3 Sun Mirrors, defeat Surya-Graha, and claim Surya-Kavacha (-35% damage taken, +15% weapon damage).',
       },
       {
-        title: "The Vanara's Lost Mace",
-        status: this.sideQuests.vanara === 'completed' ? 'Completed' : `${cleanedTotems}/3 Totems | Boss: ${this.flags.kumbhaDefeated ? 'Slain' : 'Alive'}`,
-        desc: 'Speak with Kesari in Dandaka Forest (SW). Claim seismic Vajra-Gada.',
+        title: "The Vanara's Lost Mace (Vajra-Gada)",
+        status: this.sideQuests.vanara === 'completed'
+          ? 'Completed'
+          : vanaraReady
+          ? 'Ready to Claim (Kesari)'
+          : `${this.sideQuests.vanara === 'active' ? 'Active: ' : ''}${cleanedTotems}/3 Totems | Kumbha ${this.flags.kumbhaDefeated ? 'Slain' : 'Alive'}`,
+        desc: 'Speak with Kesari in Dandaka Forest (SW). Shatter 3 Corrupted Totems, slay Kumbha-Rakshasa, and unlock Vajra-Gada (seismic heavy slam).',
       },
       {
         title: "The Naga's Twin Blades (Nagastra)",
-        status: this.sideQuests.naga === 'completed' ? 'Completed' : `${this.flags.takshakaDefeated ? 'Serpent Slain — Return to Vasuki' : 'Defeat Takshaka-Spawn in SW Cavern'}`,
-        desc: 'Speak with Vasuki-Duta near the SW cavern. Claim venom Nagastra blades.',
+        status: this.sideQuests.naga === 'completed'
+          ? 'Completed'
+          : nagaReady
+          ? 'Ready to Claim (Vasuki)'
+          : `${this.sideQuests.naga === 'active' ? 'Active: ' : ''}Cavern ${this.flags.nagaCavernEntered ? 'Entered' : 'Unvisited'} | Takshaka ${this.flags.takshakaDefeated ? 'Slain' : 'Alive'}`,
+        desc: 'Speak with Vasuki-Duta near the SW cavern. Brave the Naga Cavern venom trial, defeat Takshaka-Spawn, and unlock Nagastra Twin Blades (5-hit venom combo).',
       },
     ];
   }
@@ -165,6 +224,9 @@ export class QuestManager {
       }
       notify('Vayu Anchor restored!');
       this._checkAct3Transition(player, notify);
+    } else if (bossId === 'solar_guardian') {
+      this.flags.solarGuardianDefeated = true;
+      notify('Eclipse Sentinel Surya-Graha defeated! Return to Tvashta once ores & mirrors are ready.');
     } else if (bossId === 'kumbha_rakshasa') {
       this.flags.kumbhaDefeated = true;
       notify('Kumbha-Rakshasa defeated! Speak to Kesari if totems are purified.');
@@ -246,8 +308,10 @@ export class QuestManager {
   deserialize(data) {
     if (!data) return;
     this.storyAct = data.storyAct ?? 1;
-    if (data.anchors) this.anchors = data.anchors;
-    if (data.flags) this.flags = data.flags;
-    if (data.sideQuests) this.sideQuests = data.sideQuests;
+    if (data.anchors) this.anchors = { ...this.anchors, ...data.anchors };
+    if (data.flags) this.flags = { ...this.flags, ...data.flags };
+    if (data.sideQuests) this.sideQuests = { ...this.sideQuests, ...data.sideQuests };
+    if (this.sideQuests.kavacha === 'completed') this.flags.solarGuardianDefeated = true;
+    if (this.sideQuests.naga === 'completed') this.flags.nagaCavernEntered = true;
   }
 }

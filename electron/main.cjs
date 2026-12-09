@@ -50,8 +50,18 @@ function startStaticServer(preferredPort = 48210) {
     const srv = http.createServer((req, res) => {
       const cleanUrl = (req.url || '/').split('?')[0];
       if (cleanUrl === '/assets/models/manifest.json') {
+        let metadata = {};
+        try {
+          const diskManifest = path.join(ROOT_DIR, 'assets', 'models', 'manifest.json');
+          if (fs.existsSync(diskManifest)) {
+            const parsed = JSON.parse(fs.readFileSync(diskManifest, 'utf-8'));
+            if (parsed && parsed.metadata) metadata = parsed.metadata;
+          }
+        } catch {
+          // Ignore malformed optional metadata
+        }
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ files: listDropInModels() }));
+        res.end(JSON.stringify({ files: listDropInModels(), metadata }));
         return;
       }
       const relPath = cleanUrl === '/' ? 'index.html' : cleanUrl.replace(/^\/+/, '');

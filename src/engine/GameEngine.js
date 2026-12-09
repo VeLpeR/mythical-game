@@ -2,8 +2,12 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { MythicShaders } from '../../assets/shaders/MythicShaders.js';
 import { ECSWorld } from './ECS.js';
 import { AssetManager } from './AssetManager.js';
 import { InputManager } from './InputManager.js';
@@ -46,26 +50,42 @@ export class GameEngine {
     this.scene.environment = this.envRT.texture;
     this.scene.environmentIntensity = 0.72;
     pmrem.dispose();
-    this.camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.5, 440);
+    this.camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.4, 440);
     this.cameraCtrl = new CameraController(this.camera, canvas);
 
-    // Post-processing pipeline (RenderPass + subtle UnrealBloomPass + OutputPass)
+    // Cinematic post-processing pipeline: Render -> GTAO Contact AO -> Bloom -> Output -> Filmic Grading -> SMAA
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+    this.gtaoPass = new GTAOPass(this.scene, this.camera, w, h);
+    this.gtaoPass.output = GTAOPass.OUTPUT.Default;
+    this.gtaoPass.blendIntensity = 0.62;
+    this.gtaoPass.updateGtaoMaterial({ radius: 1.35, distanceExponent: 2.0, thickness: 1.4, scale: 1.0, samples: 12 });
+    this.composer.addPass(this.gtaoPass);
+
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.34, // subtle strength for Astras & Agni-Kund shrines
-      0.42,
-      0.84
+      new THREE.Vector2(w, h),
+      0.38,
+      0.46,
+      0.82
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+
+    this.cinematicPass = new ShaderPass(MythicShaders.createCinematicPassShader());
+    this.composer.addPass(this.cinematicPass);
+
+    this.smaaPass = new SMAAPass(w * dpr, h * dpr);
+    this.composer.addPass(this.smaaPass);
 
     this.ecs = new ECSWorld();
     this.assets = new AssetManager();
     this.input = new InputManager(canvas);
     this.physics = new PhysicsSystem(184);
-    this.world = new WorldBuilder(this.scene, this.physics, this.assets);
+    this.world = new WorldBuilder(this.scene, this.physics, this.assets, this.camera);
     this.particles = new ParticleSystem(this.scene);
     this.audio = new AudioEngine();
     this.floatingText = new FloatingTextSystem(this.camera);
@@ -91,16 +111,27 @@ export class GameEngine {
 
     this.hoverReticle = new THREE.Mesh(
       new THREE.RingGeometry(0.75, 0.95, 20),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
+      new THREE.MeshBasicMaterial({ color: '#38bdf8', side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
     );
     this.hoverReticle.rotation.x = -Math.PI / 2;
     this.hoverReticle.visible = false;
     this.scene.add(this.hoverReticle);
 
+    this.cursorReticle = new THREE.Mesh(
+      new THREE.RingGeometry(0.32, 0.45, 16),
+      new THREE.MeshBasicMaterial({ color: '#7dd3fc', side: THREE.DoubleSide, transparent: true, opacity: 0.48 })
+    );
+    this.cursorReticle.rotation.x = -Math.PI / 2;
+    this.cursorReticle.visible = false;
+    this.scene.add(this.cursorReticle);
+
     this._aimRaycaster = new THREE.Raycaster();
     this._groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this._aimSphere = new THREE.Sphere();
+    this._aimTempPt = new THREE.Vector3();
     this.mouseWorldPos = new THREE.Vector3();
     this.hoveredTarget = null;
+    this._hazardToastCooldown = 0;
 
     // UI
     this.hud = new HUD();
@@ -131,14 +162,34 @@ export class GameEngine {
 
     this._bindGlobalEvents();
     this._buildWorldAndEntities();
+    this.world.applyCSMToScene();
+    this.ui.onSettingsChanged = (s) => this._applyGraphicsAudioSettings(s);
+    this._applyGraphicsAudioSettings(this.ui.settings);
+  }
+
+  _applyGraphicsAudioSettings(s) {
+    if (!s) return;
+    this.audio.setMasterVolume(s.volume);
+    if (this.bloomPass) this.bloomPass.enabled = Boolean(s.bloom);
+    if (this.gtaoPass) this.gtaoPass.enabled = s.gtao !== false;
+    this.cameraCtrl.setCameraMode(s.ots === false ? 'classic' : 'ots');
+    this.renderer.shadowMap.enabled = Boolean(s.shadows);
+    this.world?.setShadowsEnabled(s.shadows);
+    const maxDpr = Number(s.dpr) || 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
   }
 
   _bindGlobalEvents() {
     window.addEventListener('resize', () => {
-      this.camera.aspect = window.innerWidth / window.innerHeight;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const dpr = this.renderer.getPixelRatio();
+      this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
-      if (this.composer) this.composer.setSize(window.innerWidth, window.innerHeight);
+      this.renderer.setSize(w, h);
+      if (this.composer) this.composer.setSize(w, h);
+      if (this.gtaoPass) this.gtaoPass.setSize(w, h);
+      if (this.smaaPass) this.smaaPass.setSize(w * dpr, h * dpr);
     });
 
     document.getElementById('btn-audio-toggle').addEventListener('click', () => {
@@ -206,21 +257,32 @@ export class GameEngine {
     // Guarded Patrol Squads & Night-Time Rakshasa Ambushers across the 380x380 world
     const enemySpawns = [
       // Gurukul Siege Vanguard Squad
-      ['asura_scout', -7, 4], ['asura_scout', 7, 4], ['asura_scout', 0, -14], ['rakshasa', 0, -22],
+      ['asura_scout', -7, 4, { squadId: 'gurukul_gate' }], ['asura_scout', 7, 4, { squadId: 'gurukul_gate' }],
+      ['asura_scout', 0, -14, { squadId: 'gurukul_north' }], ['rakshasa', 0, -22, { squadId: 'gurukul_north' }],
+      // Solar Mirrors / Ore Guard Squad
+      ['asura_scout', 48, 22, { squadId: 'solar_mirrors' }], ['agni_imp', 62, 16, { squadId: 'solar_mirrors' }],
+      ['rakshasa', -58, -44, { squadId: 'ore_west' }], ['agni_imp', -54, -40, { squadId: 'ore_west' }],
       // Dandaka Forest Patrol Squads
-      ['asura_scout', -46, 48], ['rakshasa', -52, 52], ['rakshasa', -72, 68], ['asura_scout', -94, 80],
+      ['asura_scout', -46, 48, { squadId: 'dandaka_1' }], ['rakshasa', -52, 52, { squadId: 'dandaka_1' }],
+      ['rakshasa', -72, 68, { squadId: 'dandaka_2' }], ['asura_scout', -94, 80, { squadId: 'dandaka_2' }],
+      // Naga Cavern Trial Squad
+      ['jala_serpent', -120, 94, { squadId: 'naga_cavern' }], ['jala_serpent', -128, 106, { squadId: 'naga_cavern' }],
       // Agni Volcanic Ridge Squads
-      ['agni_imp', -64, -46], ['agni_imp', -82, -62], ['rakshasa', -88, -68], ['agni_imp', -106, -74],
+      ['agni_imp', -64, -46, { squadId: 'agni_1' }], ['agni_imp', -82, -62, { squadId: 'agni_1' }],
+      ['rakshasa', -88, -68, { squadId: 'agni_2' }], ['agni_imp', -106, -74, { squadId: 'agni_2' }],
       // Varuna Sunken Temple Squads
-      ['jala_serpent', 64, 54], ['jala_serpent', 80, 46], ['asura_scout', 86, 60], ['jala_serpent', 106, 76],
+      ['jala_serpent', 64, 54, { squadId: 'varuna_1' }], ['jala_serpent', 80, 46, { squadId: 'varuna_1' }],
+      ['asura_scout', 86, 60, { squadId: 'varuna_2' }], ['jala_serpent', 106, 76, { squadId: 'varuna_2' }],
       // Vayu Floating Cliffs Squads
-      ['vayu_harpy', 72, -52], ['vayu_harpy', 86, -66], ['vayu_harpy', 104, -74], ['asura_scout', 92, -62],
+      ['vayu_harpy', 72, -52, { squadId: 'vayu_1' }], ['vayu_harpy', 86, -66, { squadId: 'vayu_1' }],
+      ['vayu_harpy', 104, -74, { squadId: 'vayu_2' }], ['asura_scout', 92, -62, { squadId: 'vayu_2' }],
       // Patala-Durga Citadel Guard Squad
-      ['rakshasa', -12, -98], ['rakshasa', 12, -98], ['agni_imp', -6, -106], ['vayu_harpy', 6, -106],
+      ['rakshasa', -12, -98, { squadId: 'citadel_1' }], ['rakshasa', 12, -98, { squadId: 'citadel_1' }],
+      ['agni_imp', -6, -106, { squadId: 'citadel_1' }], ['vayu_harpy', 6, -106, { squadId: 'citadel_1' }],
       // Night-Time Rakshasa Ambush Squads
-      ['rakshasa', -26, 26, { ambushNight: true }],
-      ['rakshasa', 26, 26, { ambushNight: true }],
-      ['rakshasa', -42, -32, { ambushNight: true }],
+      ['rakshasa', -26, 26, { ambushNight: true, squadId: 'night_w' }],
+      ['rakshasa', 26, 26, { ambushNight: true, squadId: 'night_e' }],
+      ['rakshasa', -42, -32, { ambushNight: true, squadId: 'night_nw' }],
     ];
     enemySpawns.forEach(([type, x, z, tag]) => {
       this.enemies.push(new Enemy(this.scene, this.physics, type, x, z, tag || null, this.assets));
@@ -276,9 +338,18 @@ export class GameEngine {
 
   triggerHitStop(seconds = 0.05) {
     this.hitStopTimer = Math.max(this.hitStopTimer, seconds);
+    if (this.cinematicPass?.uniforms?.uAberration) {
+      this.cinematicPass.uniforms.uAberration.value = 0.0042;
+    }
   }
 
   _update(dt) {
+    if (this.cinematicPass?.uniforms?.uAberration) {
+      const ab = this.cinematicPass.uniforms.uAberration.value;
+      if (ab > 0.0008) {
+        this.cinematicPass.uniforms.uAberration.value = Math.max(0.0008, ab - dt * 0.018);
+      }
+    }
     this._handleGlobalToggles();
 
     const modalOpen = this._isAnyModalOpen();
@@ -303,13 +374,19 @@ export class GameEngine {
     this.world.update(dt);
     this.particles.update(dt);
 
-    // Camera zoom
+    // Camera zoom & yaw orbit (Z / X or Alt + Mouse)
     if (this.input.wheelDelta !== 0) {
       this.cameraCtrl.adjustZoom(this.input.wheelDelta);
     }
+    if (this.input.isDown('KeyZ')) this.cameraCtrl.rotateYaw(-2.0 * dt);
+    if (this.input.isDown('KeyX')) this.cameraCtrl.rotateYaw(2.0 * dt);
+    if ((this.input.isDown('AltLeft') || this.input.isDown('AltRight')) && this.input.mouseDelta.x !== 0) {
+      this.cameraCtrl.rotateYaw(-this.input.mouseDelta.x * 0.005);
+    }
 
-    // Player update
-    this.player.update(dt, this.input, this.world.isDawn(), this.cameraCtrl.lockedTarget);
+    // Player update (camera-relative movement)
+    const camBasis = this.cameraCtrl.getHorizontalBasis();
+    this.player.update(dt, this.input, this.world.isDawn(), this.cameraCtrl.lockedTarget, camBasis);
     this.cameraCtrl.update(dt, this.player.position, this.world.occluders);
 
     // Update Lock-On & Mouse Hover Reticles
@@ -326,8 +403,15 @@ export class GameEngine {
     if (this.hoveredTarget && this.hoveredTarget.alive && this.hoveredTarget !== locked) {
       this.hoverReticle.visible = true;
       this.hoverReticle.position.set(this.hoveredTarget.position.x, this.hoveredTarget.position.y + 0.18, this.hoveredTarget.position.z);
+      this.hoverReticle.rotation.z -= dt * 2.0;
+      this.cursorReticle.visible = false;
     } else {
       this.hoverReticle.visible = false;
+      this.cursorReticle.visible = !locked;
+      if (this.cursorReticle.visible) {
+        const cy = this.world.sampleHeight(this.mouseWorldPos.x, this.mouseWorldPos.z);
+        this.cursorReticle.position.set(this.mouseWorldPos.x, cy + 0.14, this.mouseWorldPos.z);
+      }
     }
 
     // Fog of war & shrine discovery
@@ -352,13 +436,27 @@ export class GameEngine {
     }
 
     // Elemental Hazards
+    this._hazardToastCooldown = Math.max(0, this._hazardToastCooldown - dt);
     this._hazardTickTimer += dt;
     if (this._hazardTickTimer >= 0.5) {
       this._hazardTickTimer = 0;
       const hits = this.physics.queryHazards(this.player.position.x, this.player.position.z);
       if (hits.length > 0) {
         const res = this.player.takeDamage(hits[0].damagePerSec * 0.5);
-        if (res.hit && this.player.hp <= 0) this._handlePlayerDefeat();
+        if (res.hit) {
+          this.floatingText.spawn(this.player.position, `-${res.damage}`, 'playerHit', false);
+          if (this._hazardToastCooldown <= 0) {
+            this._hazardToastCooldown = 3.5;
+            const elem = hits[0].element;
+            const msg = elem === 'poison'
+              ? 'Toxic Mist! Clear it with Vayavyastra or retreat!'
+              : elem === 'water'
+              ? 'Deep Whirlpool Current! Pull back!'
+              : 'Scorching Hazard! Watch your step!';
+            this.hud.toast(msg, 2200);
+          }
+          if (this.player.hp <= 0) this._handlePlayerDefeat();
+        }
       }
     }
 
@@ -366,7 +464,10 @@ export class GameEngine {
     this._handlePlayerActions();
 
     // Update NPCs, Interactables, Enemies, Bosses
-    for (const npc of this.npcs) npc.update(dt, this.player.position);
+    for (const npc of this.npcs) {
+      const badge = this.questManager.getNPCBadgeState(npc.id, this.player, this.interactables);
+      npc.update(dt, this.player.position, badge);
+    }
     this.interactables.update(dt, this.player, this.particles);
 
     const isNight = this.world.isNight();
@@ -377,7 +478,7 @@ export class GameEngine {
       enemy.update(dt, this.player, isNight, (atkEnemy, dmg) => {
         const outcome = this.combat.handleIncomingAttack(this.player, atkEnemy, dmg, () => this._handlePlayerDefeat());
         if (outcome === 'parried') this.hud.toast('PARRIED! +22 Tapas');
-      });
+      }, this.enemies, this.particles);
     }
 
     let activeBoss = null;
@@ -386,21 +487,27 @@ export class GameEngine {
       boss.update(dt, this.player, (atkBoss, dmg) => {
         const outcome = this.combat.handleIncomingAttack(this.player, atkBoss, dmg, () => this._handlePlayerDefeat());
         if (outcome === 'parried') this.hud.toast('BOSS PARRIED! +22 Tapas');
-      });
+      }, this.particles);
       if (boss.activeEncounter) {
         activeBoss = boss;
         enemiesInAggro = true;
       }
     }
 
+    this.combat.updateProjectiles(dt, this.enemies, this.bosses, (killed) => this._onTargetKilled(killed), (x, z) => this.world.sampleHeight(x, z));
     this.astraSystem.update(dt, this.enemies, this.bosses, (killed) => this._onTargetKilled(killed));
     this.audio.update(dt, enemiesInAggro, Boolean(activeBoss));
 
     const regionName = this.world.getCurrentRegion(this.player.position.x, this.player.position.z);
+    if (regionName === 'Naga Cavern' && !this.questManager.flags.nagaCavernEntered) {
+      this.questManager.flags.nagaCavernEntered = true;
+      this.hud.toast('Entered Naga Cavern! Survive the venom trial and defeat Takshaka-Spawn!');
+    }
     this.particles.updateAmbient(dt, this.player.position, regionName, isNight, (x, z) => this.world.sampleHeight(x, z));
 
     // Nearest interaction prompt
     const nearest = this._findNearestInteraction();
+    const focusTarget = this.cameraCtrl.lockedTarget || this.hoveredTarget;
     this.hud.update(
       this.player,
       this.world,
@@ -408,7 +515,8 @@ export class GameEngine {
       this.interactables,
       activeBoss,
       nearest ? nearest.prompt : null,
-      this._fpsSmooth
+      this._fpsSmooth,
+      focusTarget
     );
     this.minimap.renderMinimap(
       this.world,
@@ -455,6 +563,12 @@ export class GameEngine {
       return;
     }
 
+    if (consumeRawPress('KeyV')) {
+      const mode = this.cameraCtrl.toggleCameraMode();
+      this.ui.syncOtsCheckbox(mode === 'ots');
+      this.hud.toast(mode === 'ots' ? 'Camera: Over-the-Shoulder (Cinematic)' : 'Camera: Tactical Isometric');
+    }
+
     if (consumeRawPress('Tab') || consumeRawPress('KeyR')) {
       if (!this.dialogueUI.isOpen && !this.shrineUI.isOpen && !this.minimap.isOpen && !this.ui.isJournalOpen) {
         this.astraWheel.toggle(this.player);
@@ -465,7 +579,14 @@ export class GameEngine {
       if (this.minimap.isOpen) {
         this.minimap.closeWorldMap();
       } else if (!this._isAnyModalOpen()) {
-        this.minimap.openWorldMap(this.world, this.player, this.interactables);
+        this.minimap.openWorldMap(
+          this.world,
+          this.player,
+          this.interactables,
+          this.npcs,
+          this.questManager.getActiveWaypoint(),
+          this.questManager.getSideQuestWaypoints(this.player, this.interactables)
+        );
       }
       this._syncInputLock();
     }
@@ -506,8 +627,21 @@ export class GameEngine {
 
     // Dodge Roll
     if (this.input.wasPressed('Space')) {
-      if (this.player.startDodge(this.input.getMovementVector())) {
+      if (this.player.startDodge(this.input.getMovementVector(), this.cameraCtrl.getHorizontalBasis())) {
         this.particles.emitBurst(this.player.position.x, this.player.position.y + 0.5, this.player.position.z, '#e2e8f0', 6, 4, 0.25);
+      }
+    }
+
+    // Quick-Heal Soma Herb [H]
+    if (this.input.wasPressed('KeyH')) {
+      const res = this.player.useSomaHerb();
+      if (res.ok) {
+        this.audio.playShrineBell();
+        this.particles.emitBurst(this.player.position.x, this.player.position.y + 1.1, this.player.position.z, '#34d399', 14, 6, 0.45);
+        this.floatingText.spawn(this.player.position, `+${res.healed} PRANA`, 'parry', false);
+        this.hud.toast(`Consumed Soma Herb (+${res.healed} Prana)`);
+      } else {
+        this.hud.toast(res.reason);
       }
     }
 
@@ -608,7 +742,11 @@ export class GameEngine {
       const solved = this.interactables.rotateMirror(target.data);
       this.audio.playParry();
       if (solved) {
-        this.hud.toast('Solar Mirrors Aligned! Return to Tvashta with 3 Meteorite Ores.');
+        if (this.questManager.sideQuests.kavacha === 'available') this.questManager.sideQuests.kavacha = 'active';
+        const readyMsg = (this.player.meteoriteOre >= 3 && this.questManager.flags.solarGuardianDefeated)
+          ? 'Solar Mirrors Aligned! Return to Tvashta to forge Surya-Kavacha!'
+          : 'Solar Mirrors Aligned! Gather 3 Meteorite Ores & defeat Surya-Graha.';
+        this.hud.toast(readyMsg);
       } else {
         this.hud.toast(`Sun Mirror rotated (${target.data.angleStep + 1}/4).`);
       }
@@ -632,14 +770,16 @@ export class GameEngine {
       this.audio.playShrineBell();
       this.hud.toast(`Harvested Meteorite Ore (${this.player.meteoriteOre}/3)!`);
     } else if (target.type === 'totem') {
-      target.data.cleansed = true;
-      target.data.mesh.material.emissive.set('#22c55e');
-      target.data.mesh.material.color.set('#166534');
+      this.interactables.applyTotemCleansedVisual(target.data);
       if (this.questManager.sideQuests.vanara === 'available') this.questManager.sideQuests.vanara = 'active';
       this.particles.emitBurst(target.data.x, target.data.y + 1.5, target.data.z, '#4ade80', 18, 7, 0.5);
       this.audio.playShrineBell();
       const count = this.interactables.totems.filter((t) => t.cleansed).length;
-      this.hud.toast(`Corrupted Totem Purified (${count}/3)!`);
+      if (count >= 3 && this.questManager.flags.kumbhaDefeated) {
+        this.hud.toast('All 3 Totems Purified! Return to Kesari to claim Vajra-Gada!');
+      } else {
+        this.hud.toast(`Corrupted Totem Purified (${count}/3)!`);
+      }
     }
   }
 
@@ -647,14 +787,43 @@ export class GameEngine {
     this._groundPlane.constant = -this.player.position.y;
     this._aimRaycaster.setFromCamera(this.input.mouseNDC, this.camera);
     const hit = this._aimRaycaster.ray.intersectPlane(this._groundPlane, this.mouseWorldPos);
-    if (!hit) {
-      this.hoveredTarget = null;
+
+    const candidates = [...this.bosses, ...this.enemies];
+    let directHit = null;
+    let directDist = Infinity;
+
+    for (const t of candidates) {
+      if (!t.alive || (t.ambushNight && !t.group.visible)) continue;
+      this._aimSphere.center.set(t.position.x, t.position.y + 1.15, t.position.z);
+      this._aimSphere.radius = Math.max(1.25, t.radius * 1.45);
+      if (this._aimRaycaster.ray.intersectSphere(this._aimSphere, this._aimTempPt)) {
+        const camDist = this.camera.position.distanceToSquared(this._aimTempPt);
+        if (camDist < directDist) {
+          directDist = camDist;
+          directHit = t;
+        }
+      }
+    }
+
+    if (directHit) {
+      this.hoveredTarget = directHit;
+      this.mouseWorldPos.copy(directHit.position);
       return;
+    }
+
+    if (!hit || this.mouseWorldPos.distanceTo(this.player.position) > 65) {
+      // In over-the-shoulder camera mode, project horizon-aimed rays forward onto player XZ plane
+      const rDir = this._aimRaycaster.ray.direction;
+      const flatLen = Math.hypot(rDir.x, rDir.z) || 1;
+      this.mouseWorldPos.set(
+        this.player.position.x + (rDir.x / flatLen) * 18,
+        this.player.position.y,
+        this.player.position.z + (rDir.z / flatLen) * 18
+      );
     }
 
     let best = null;
     let bestDist = 4.0;
-    const candidates = [...this.bosses, ...this.enemies];
     for (const t of candidates) {
       if (!t.alive || (t.ambushNight && !t.group.visible)) continue;
       const d = Math.hypot(t.position.x - this.mouseWorldPos.x, t.position.z - this.mouseWorldPos.z);
@@ -667,12 +836,16 @@ export class GameEngine {
   }
 
   _checkCombatTotemCleanse() {
-    const cleaned = this.interactables.cleanseTotemsInRange(this.player.position.x, this.player.position.z, 4.2);
+    const cleaned = this.interactables.cleanseTotemsInRange(this.player.position.x, this.player.position.z, 4.4);
     if (cleaned > 0) {
       if (this.questManager.sideQuests.vanara === 'available') this.questManager.sideQuests.vanara = 'active';
       this.audio.playShrineBell();
       const total = this.interactables.totems.filter((t) => t.cleansed).length;
-      this.hud.toast(`Corrupted Totem Shattered (${total}/3)!`);
+      if (total >= 3 && this.questManager.flags.kumbhaDefeated) {
+        this.hud.toast('Corrupted Totems Shattered (3/3)! Return to Kesari for Vajra-Gada!');
+      } else {
+        this.hud.toast(`Corrupted Totem Shattered (${total}/3)!`);
+      }
     }
   }
 
@@ -751,7 +924,7 @@ export class GameEngine {
     let bestDist = 24;
     const candidates = [...this.bosses, ...this.enemies];
     for (const t of candidates) {
-      if (!t.alive) continue;
+      if (!t.alive || (t.ambushNight && !t.group.visible)) continue;
       const d = Math.hypot(t.position.x - this.player.position.x, t.position.z - this.player.position.z);
       if (d < bestDist) {
         bestDist = d;
@@ -782,6 +955,7 @@ export class GameEngine {
       player: this.player.serialize(),
       quests: this.questManager.serialize(),
       timeOfDay: this.world.timeOfDay,
+      fogHex: this.world.serializeFog(),
       discoveredShrines: this.interactables.shrines.filter((s) => s.discovered).map((s) => s.id),
       solarSolved: this.interactables.solarSolved,
       mantraSolved: this.interactables.mantraSolved,
@@ -796,6 +970,7 @@ export class GameEngine {
     this.player.deserialize(save.player);
     this.questManager.deserialize(save.quests);
     if (typeof save.timeOfDay === 'number') this.world.timeOfDay = save.timeOfDay;
+    if (save.fogHex) this.world.deserializeFog(save.fogHex);
 
     if (Array.isArray(save.discoveredShrines)) {
       this.interactables.shrines.forEach((s) => {
@@ -807,8 +982,8 @@ export class GameEngine {
         }
       });
     }
-    if (save.solarSolved) this.interactables.solarSolved = true;
-    if (save.mantraSolved) this.interactables.mantraSolved = true;
+    if (save.solarSolved) this.interactables.applySolarSolvedVisuals();
+    if (save.mantraSolved) this.interactables.applyMantraSolvedVisuals();
     if (Array.isArray(save.collectedOres)) {
       this.interactables.ores.forEach((o) => {
         if (save.collectedOres.includes(o.id)) { o.collected = true; o.mesh.visible = false; }
@@ -817,8 +992,7 @@ export class GameEngine {
     if (Array.isArray(save.cleansedTotems)) {
       this.interactables.totems.forEach((t) => {
         if (save.cleansedTotems.includes(t.id)) {
-          t.cleansed = true;
-          t.mesh.material.emissive.set('#22c55e');
+          this.interactables.applyTotemCleansedVisual(t);
         }
       });
     }

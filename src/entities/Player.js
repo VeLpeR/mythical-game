@@ -208,7 +208,7 @@ export class Player {
 
   async _tryLoadCustomGLB() {
     if (!this.assets) return;
-    const loaded = await this.assets.loadGLB('./assets/models/characters/player.glb');
+    const loaded = await this.assets.loadModelBySlug('characters', 'player', { targetHeight: 1.92 });
     if (!loaded) return;
 
     if (this.rigRoot) this.group.remove(this.rigRoot);
@@ -217,11 +217,20 @@ export class Player {
 
     const findBone = (name) => this.rigRoot.getObjectByName(name) || null;
     this.sockets = {
-      Hand_R: findBone('Hand_R') || findBone('mixamorigRightHand') || this.rigRoot,
-      Hand_L: findBone('Hand_L') || findBone('mixamorigLeftHand') || this.rigRoot,
-      Spine_Back: findBone('Spine_Back') || findBone('Spine') || this.rigRoot,
-      Chest: findBone('Chest') || this.rigRoot,
+      Hand_R: findBone('Hand_R') || findBone('mixamorigRightHand') || findBone('RightHand') || this.rigRoot,
+      Hand_L: findBone('Hand_L') || findBone('mixamorigLeftHand') || findBone('LeftHand') || this.rigRoot,
+      Spine_Back: findBone('Spine_Back') || findBone('Spine') || findBone('mixamorigSpine2') || this.rigRoot,
+      Chest: findBone('Chest') || findBone('Spine2') || findBone('mixamorigSpine2') || this.rigRoot,
     };
+
+    if (this.kavachaMesh) {
+      this.sockets.Chest.add(this.kavachaMesh);
+    }
+    if (this.weaponPivotL) {
+      this.sockets.Hand_L.add(this.weaponPivotL);
+      this.weaponPivotL.rotation.set(Math.PI * 0.45, 0, 0);
+    }
+
     const clips = loaded.animations && loaded.animations.length ? loaded.animations : this.assets.sharedClips;
     this.animSM = new AnimationStateMachine(this.rigRoot, clips);
     this._attachWeaponToSocket(this.weaponHolstered ? 'Spine_Back' : 'Hand_R');
@@ -336,7 +345,9 @@ export class Player {
     this.swingAnimTimer = this.swingDuration;
 
     if (this.activeWeapon !== 'dhanush') {
+      const spec = WEAPON_CATALOG[this.activeWeapon] || WEAPON_CATALOG.khadga;
       this.swingTrail.visible = true;
+      this.swingTrail.scale.setScalar((spec.range / 3.1) * (heavy ? 1.15 : 1.0));
       this.slashMat.uniforms.uProgress.value = 0;
       this.slashMat.uniforms.uColor.value.set(
         this.activeWeapon === 'nagastra' ? '#34d399' : heavy ? '#fb923c' : '#fde047'
@@ -361,20 +372,35 @@ export class Player {
     if (this.animSM) this.animSM.fadeToAction('CastAstra', 0.08, true, true);
   }
 
-  startDodge(moveVec) {
+  startDodge(moveVec, camBasis = null) {
     if (this.dodgeTimer > 0 || this.dodgeCooldown > 0 || this.stamina < 22) return false;
     this.stamina -= 22;
     this.dodgeTimer = 0.28;
     this.dodgeCooldown = 0.45;
     this.iframeTimer = 0.36;
-    if (moveVec.x !== 0 || moveVec.z !== 0) {
-      this.dodgeDir.set(moveVec.x, 0, moveVec.z).normalize();
+    let mx = moveVec.x;
+    let mz = moveVec.z;
+    if (camBasis && (mx !== 0 || mz !== 0)) {
+      mx = moveVec.x * camBasis.rightX - moveVec.z * camBasis.forwardX;
+      mz = moveVec.x * camBasis.rightZ - moveVec.z * camBasis.forwardZ;
+    }
+    if (mx !== 0 || mz !== 0) {
+      this.dodgeDir.set(mx, 0, mz).normalize();
       this.facingAngle = Math.atan2(this.dodgeDir.x, this.dodgeDir.z);
     } else {
       this.dodgeDir.set(Math.sin(this.facingAngle), 0, Math.cos(this.facingAngle));
     }
     if (this.animSM) this.animSM.fadeToAction('DodgeRoll', 0.05, true, true);
     return true;
+  }
+
+  useSomaHerb() {
+    if (this.soma <= 0) return { ok: false, reason: 'No Soma Herbs remaining!' };
+    if (this.hp >= this.maxHp) return { ok: false, reason: 'Prana is already full.' };
+    this.soma -= 1;
+    const before = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + 45);
+    return { ok: true, healed: Math.round(this.hp - before) };
   }
 
   startParry() {
@@ -405,7 +431,7 @@ export class Player {
     return { hit: true, parried: false, damage: finalDmg };
   }
 
-  update(dt, input, isDawn = false, lockTarget = null) {
+  update(dt, input, isDawn = false, lockTarget = null, camBasis = null) {
     this.dodgeCooldown = Math.max(0, this.dodgeCooldown - dt);
     this.iframeTimer = Math.max(0, this.iframeTimer - dt);
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
@@ -443,7 +469,13 @@ export class Player {
       this.astraCooldowns[key] = Math.max(0, this.astraCooldowns[key] - dt);
     }
 
-    const move = input.getMovementVector();
+    const rawMove = input.getMovementVector();
+    const move = camBasis && (rawMove.x !== 0 || rawMove.z !== 0)
+      ? {
+          x: rawMove.x * camBasis.rightX - rawMove.z * camBasis.forwardX,
+          z: rawMove.x * camBasis.rightZ - rawMove.z * camBasis.forwardZ,
+        }
+      : rawMove;
     const isMoving = move.x !== 0 || move.z !== 0;
     const isSprinting = isMoving && input.isDown('ShiftLeft') && this.stamina > 8 && this.dodgeTimer <= 0;
 

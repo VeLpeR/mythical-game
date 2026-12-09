@@ -50,6 +50,9 @@
             <div><kbd>Tab</kbd> / <kbd>R</kbd> Astra Wheel</div>
             <div><kbd>Middle Click</kbd> / <kbd>L</kbd> Lock-On Target</div>
             <div><kbd>1</kbd>–<kbd>5</kbd> Switch Melee / Dhanush</div>
+            <div><kbd>H</kbd> Quick-Heal Soma Herb</div>
+            <div><kbd>Z</kbd> / <kbd>X</kbd> or <kbd>Alt</kbd>+Mouse Orbit Camera</div>
+            <div><kbd>V</kbd> Shoulder / Tactical Camera</div>
             <div><kbd>E</kbd> Interact / Meditate at Shrine</div>
             <div><kbd>M</kbd> World Map &nbsp;|&nbsp; <kbd>I</kbd> / <kbd>J</kbd> Journal</div>
             <div><kbd>P</kbd> / <kbd>Esc</kbd> Pause &nbsp;|&nbsp; <kbd>F11</kbd> Fullscreen</div>
@@ -103,6 +106,11 @@
           <div id="boss-name" class="boss-name">Asura Guardian</div>
           <div class="boss-bar-track"><div id="boss-hp-bar" class="boss-bar-fill"></div></div>
           <div id="boss-armor-track" class="boss-armor-track hidden"><div id="boss-armor-bar" class="boss-armor-fill"></div></div>
+        </div>
+        <div id="target-hud" class="target-hud hidden">
+          <div id="target-name" class="target-name">Asura Scout</div>
+          <div class="target-bar-track"><div id="target-hp-bar" class="target-bar-fill"></div></div>
+          <div id="target-armor-track" class="boss-armor-track hidden"><div id="target-armor-bar" class="boss-armor-fill"></div></div>
         </div>
       </div>
 
@@ -232,6 +240,37 @@
           <button id="btn-pause-resume" class="btn-primary">Resume Journey [Esc]</button>
           <button id="btn-pause-save" class="btn-secondary">Save Chronicle</button>
           <button id="btn-pause-fullscreen" class="btn-secondary">Toggle Fullscreen [F11]</button>
+          <div class="settings-panel">
+            <h3>Graphics &amp; Audio Settings</h3>
+            <label class="setting-row">
+              <span>Master Volume</span>
+              <input id="setting-volume" type="range" min="0" max="100" value="36" />
+            </label>
+            <label class="setting-row">
+              <span>Bloom Post-FX</span>
+              <input id="setting-bloom" type="checkbox" checked />
+            </label>
+            <label class="setting-row">
+              <span>Contact Shadows (GTAO)</span>
+              <input id="setting-gtao" type="checkbox" checked />
+            </label>
+            <label class="setting-row">
+              <span>Over-the-Shoulder Camera</span>
+              <input id="setting-ots" type="checkbox" checked />
+            </label>
+            <label class="setting-row">
+              <span>Dynamic Shadows</span>
+              <input id="setting-shadows" type="checkbox" checked />
+            </label>
+            <label class="setting-row">
+              <span>Render Quality</span>
+              <select id="setting-dpr">
+                <option value="2">High (Native 2x)</option>
+                <option value="1.5">Balanced (1.5x)</option>
+                <option value="1">Performance (1x)</option>
+              </select>
+            </label>
+          </div>
           <button id="btn-pause-exit" class="btn-ghost">Exit to Desktop</button>
         </div>
       </div>

@@ -12,6 +12,7 @@ export class CombatSystem {
     this.cameraCtrl = cameraCtrl;
     this.floatingText = floatingText;
     this.onHitStop = onHitStop;
+    this.projectiles = [];
   }
 
   performMeleeAttack(player, enemies, bosses, heavy = false, onEnemyKilled = null, aimPoint = null, hoveredTarget = null) {
@@ -23,24 +24,31 @@ export class CombatSystem {
       player.stamina -= 24;
     }
 
-    const targets = [...enemies, ...bosses];
+    const targets = [...enemies, ...bosses].filter((t) => t.alive && !(t.ambushNight && !t.group.visible));
 
     // Direct Mouse Aim + Soft Snap-Targeting
-    let snapTarget = hoveredTarget && hoveredTarget.alive ? hoveredTarget : null;
+    const snapMaxDist = spec.ranged ? 22 : spec.range + 4.8;
+    let snapTarget = null;
+    if (hoveredTarget && hoveredTarget.alive && !(hoveredTarget.ambushNight && !hoveredTarget.group.visible)) {
+      const hDist = Math.hypot(hoveredTarget.position.x - player.position.x, hoveredTarget.position.z - player.position.z);
+      if (hDist <= snapMaxDist + hoveredTarget.radius) {
+        snapTarget = hoveredTarget;
+      }
+    }
+
     if (aimPoint && !snapTarget) {
       const aimDir = new THREE.Vector3(aimPoint.x - player.position.x, 0, aimPoint.z - player.position.z);
       if (aimDir.lengthSq() > 0.01) {
         aimDir.normalize();
         let bestScore = Infinity;
         for (const t of targets) {
-          if (!t.alive) continue;
           const toT = new THREE.Vector3(t.position.x - player.position.x, 0, t.position.z - player.position.z);
           const d = toT.length();
-          if (d > (spec.ranged ? 18 : spec.range + 3.2)) continue;
-          toT.normalize();
-          const ang = aimDir.angleTo(toT);
-          if (ang <= 0.85 && d + ang * 3 < bestScore) {
-            bestScore = d + ang * 3;
+          if (d > snapMaxDist + t.radius) continue;
+          if (d > 0.01) toT.normalize();
+          const ang = d > 0.01 ? aimDir.angleTo(toT) : 0;
+          if (ang <= 0.92 && d + ang * 3.0 < bestScore) {
+            bestScore = d + ang * 3.0;
             snapTarget = t;
           }
         }
@@ -56,7 +64,7 @@ export class CombatSystem {
     const prevCombo = player.comboStep;
     const maxCombo = player.activeWeapon === 'nagastra' ? 5 : 3;
     player.comboStep = heavy ? 0 : (player.comboStep + 1) % maxCombo;
-    player.comboResetTimer = 1.1;
+    player.comboResetTimer = 1.15;
     if (player.triggerAttackAnimation) {
       player.triggerAttackAnimation(heavy, prevCombo);
     } else {
@@ -66,13 +74,24 @@ export class CombatSystem {
     this.audio.playSwing(heavy, player.activeWeapon);
 
     const stats = player.getWeaponDamage(heavy);
+    const astraElementMap = {
+      agneyastra: { element: 'fire', color: '#fb923c' },
+      varunastra: { element: 'water', color: '#38bdf8' },
+      vayavyastra: { element: 'wind', color: '#c4b5fd' },
+      brahmastra: { element: 'brahmastra', color: '#fde047' },
+    };
+    const infusedAstra = heavy && player.activeAstra ? astraElementMap[player.activeAstra] : null;
+    if (infusedAstra) {
+      stats.armorBreak = Math.round(stats.armorBreak * 1.25);
+    }
+
     const forward = new THREE.Vector3(Math.sin(player.facingAngle), 0, Math.cos(player.facingAngle));
 
     // Crisp forward micro-lunge into melee range (skip if ranged bow or already point-blank)
     if (!stats.ranged && player.applyAttackLunge) {
       const distToSnap = snapTarget ? Math.hypot(snapTarget.position.x - player.position.x, snapTarget.position.z - player.position.z) : 3.0;
-      if (distToSnap > 1.75) {
-        player.applyAttackLunge(forward, heavy ? 1.5 : 0.95);
+      if (distToSnap > 1.65) {
+        player.applyAttackLunge(forward, heavy ? 1.55 : 1.0);
       }
     }
 
@@ -82,10 +101,26 @@ export class CombatSystem {
       this.particles.spawnGroundDecal(player.position.x, player.position.y, player.position.z, '#451a03', 3.4, 3.5);
       this.cameraCtrl.addShake(0.55, forward.x, forward.z);
     } else if (stats.ranged) {
+      const scene = this.particles?.scene || null;
+      const angles = heavy ? [-0.15, 0, 0.15] : [0];
+      const arrowElem = infusedAstra ? infusedAstra.element : 'physical';
+      const arrowColor = infusedAstra ? infusedAstra.color : '#fef08a';
+      if (scene) {
+        angles.forEach((off) => {
+          const a = player.facingAngle + off;
+          const dir = new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+          this._spawnArrowProjectile(scene, player.position, dir, arrowColor, stats.damage * (heavy ? 0.72 : 1.0), stats.armorBreak, arrowElem, heavy);
+        });
+        return true;
+      }
       this.particles.spawnLightArrow(player.position, forward);
     } else {
       const sparkPos = player.position.clone().addScaledVector(forward, 1.5);
-      this.particles.emitBurst(sparkPos.x, player.position.y + 1.1, sparkPos.z, stats.poison ? '#34d399' : heavy ? '#f97316' : '#f8fafc', 7, 4.5, 0.25, 0.85);
+      const sparkColor = infusedAstra ? infusedAstra.color : stats.poison ? '#34d399' : heavy ? '#f97316' : '#f8fafc';
+      this.particles.emitBurst(sparkPos.x, player.position.y + 1.1, sparkPos.z, sparkColor, heavy ? 12 : 7, 4.8, 0.28, heavy ? 1.05 : 0.85);
+      if (infusedAstra) {
+        this.particles.spawnShockwaveRing(sparkPos.x, player.position.y, sparkPos.z, infusedAstra.color, 3.6, 0.34);
+      }
       if (player.activeWeapon === 'khadga' && !heavy && prevCombo === 2) {
         this.particles.spawnSlashWave(player.position, forward, '#fde047', 22, 0.44, 1.25);
       }
@@ -93,9 +128,9 @@ export class CombatSystem {
 
     let hitAny = false;
     let brokeArmor = false;
-    const element = stats.poison ? 'poison' : 'physical';
+    const element = infusedAstra ? infusedAstra.element : (stats.poison ? 'poison' : 'physical');
     const isKhadgaWave = player.activeWeapon === 'khadga' && !heavy && prevCombo === 2;
-    const effectiveRange = isKhadgaWave ? 10.5 : stats.range + 0.45;
+    const effectiveRange = isKhadgaWave ? 10.5 : stats.range + 0.55;
 
     for (const target of targets) {
       if (!target.alive) continue;
@@ -104,11 +139,12 @@ export class CombatSystem {
       const dist = toTarget.length();
       if (dist > effectiveRange + target.radius) continue;
 
-      toTarget.normalize();
+      if (dist > 0.001) toTarget.normalize();
+      else toTarget.copy(forward);
       const angle = forward.angleTo(toTarget);
       const hitCondition = stats.ranged
-        ? angle <= 0.28
-        : (angle <= stats.arc * 0.58 || stats.seismic || target === snapTarget);
+        ? (angle <= 0.34 || target === snapTarget)
+        : (angle <= stats.arc * 0.62 || stats.seismic || target === snapTarget);
 
       if (hitCondition) {
         hitAny = true;
@@ -138,6 +174,78 @@ export class CombatSystem {
       }
     }
     return true;
+  }
+
+  _spawnArrowProjectile(scene, origin, dir, color, damage, armorBreak, element, heavy) {
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 1.85, 6),
+      new THREE.MeshBasicMaterial({ color })
+    );
+    mesh.position.set(origin.x, origin.y + 1.25, origin.z);
+    mesh.rotation.x = Math.PI / 2;
+    mesh.rotation.z = -Math.atan2(dir.x, dir.z);
+    scene.add(mesh);
+
+    this.projectiles.push({
+      scene,
+      mesh,
+      dir: dir.clone().normalize(),
+      speed: 36,
+      life: 0.85,
+      damage: Math.round(damage),
+      armorBreak,
+      element,
+      heavy,
+      hitSet: new Set(),
+    });
+  }
+
+  updateProjectiles(dt, enemies, bosses, onEnemyKilled, sampleHeight = null) {
+    if (this.projectiles.length === 0) return;
+    const targets = [...enemies, ...bosses];
+
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.scene.remove(p.mesh);
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      p.mesh.position.addScaledVector(p.dir, p.speed * dt);
+      if (sampleHeight) {
+        p.mesh.position.y = sampleHeight(p.mesh.position.x, p.mesh.position.z) + 1.25;
+      }
+
+      let consumed = false;
+      for (const t of targets) {
+        if (!t.alive || (t.ambushNight && !t.group.visible) || p.hitSet.has(t)) continue;
+        const d = Math.hypot(t.position.x - p.mesh.position.x, t.position.z - p.mesh.position.z);
+        if (d <= t.radius + 0.95) {
+          p.hitSet.add(t);
+          const hadArmor = t.armor > 0;
+          const res = t.takeDamage(p.damage, p.armorBreak, p.dir, p.element);
+          const justBroke = hadArmor && t.armor === 0;
+          this.audio.playHit(justBroke, p.heavy);
+          this.particles.emitBurst(t.position.x, t.position.y + 1.2, t.position.z, '#fef08a', 8, 5, 0.3);
+          if (this.floatingText && res.damage) {
+            this.floatingText.spawn(t.position, `${res.damage}`, p.element, p.heavy);
+            if (justBroke) this.floatingText.spawn(t.position, 'ARMOR BROKEN!', 'armor', true);
+          }
+          if (res.killed && onEnemyKilled) onEnemyKilled(t);
+          if (!p.heavy) {
+            consumed = true;
+            break;
+          }
+        }
+      }
+
+      if (consumed) {
+        p.scene.remove(p.mesh);
+        this.projectiles.splice(i, 1);
+      }
+    }
   }
 
   handleIncomingAttack(player, attacker, rawDamage, onGameOver) {

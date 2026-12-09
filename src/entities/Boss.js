@@ -15,6 +15,18 @@ export const BOSS_CONFIGS = {
     x: 0,
     z: -8,
   },
+  solar_guardian: {
+    name: 'Surya-Graha (Eclipse Sentinel)',
+    hp: 310,
+    armor: 100,
+    damage: 23,
+    speed: 4.7,
+    scale: 1.65,
+    color: '#ca8a04',
+    element: 'fire',
+    x: 56,
+    z: 18,
+  },
   agni_guardian: {
     name: 'Kala-Dahana (Agni Guardian)',
     hp: 440,
@@ -141,7 +153,43 @@ class BossWindupState extends YUKA.State {
       b.telegraphFill.visible = false;
       b.glintMesh.visible = false;
       if (b.animSM) b.animSM.fadeToAction('HeavySlam', 0.06, true, true);
-      const hitRange = 3.2 * (b.scale * 0.65) + 1.1;
+      const hitRange = 3.2 * (b.scale * 0.65) + (b.phase >= 2 ? 1.85 : 1.1);
+      const toP = new THREE.Vector3().subVectors(b._playerRef.position, b.position);
+      toP.y = 0;
+      const aimDir = toP.lengthSq() > 0.01 ? toP.clone().normalize() : new THREE.Vector3(0, 0, 1);
+
+      // Signature Guardian & Mahasura Phase Attacks
+      if (b._particlesRef) {
+        const ringColor = b.element === 'water' ? '#38bdf8' : b.element === 'wind' ? '#c4b5fd' : b.element === 'poison' ? '#34d399' : b.element === 'cosmic' ? '#f43f5e' : '#f97316';
+        if (b.phase >= 2 || b.id === 'kumbha_rakshasa') {
+          b._particlesRef.spawnShockwaveRing(b.position.x, b.position.y, b.position.z, ringColor, hitRange, 0.48);
+        }
+        if (b.id === 'agni_guardian' && b.phase >= 2) {
+          b._particlesRef.spawnGroundDecal(b.position.x, b.position.y, b.position.z, '#7c2d12', hitRange * 0.8, 3.5);
+        }
+      }
+
+      if (b.id === 'varuna_guardian' && b.phase >= 2) {
+        b._spawnBossWave(aimDir, '#38bdf8', 15, 1.4, b.damage * 0.85, 'water');
+      } else if (b.id === 'vayu_guardian' && b.phase >= 2) {
+        [-0.28, 0, 0.28].forEach((off) => {
+          const a = Math.atan2(aimDir.x, aimDir.z) + off;
+          b._spawnBossWave(new THREE.Vector3(Math.sin(a), 0, Math.cos(a)), '#c4b5fd', 18, 1.1, b.damage * 0.72, 'wind');
+        });
+      } else if (b.id === 'takshaka_spawn') {
+        b._spawnBossWave(aimDir, '#10b981', 14, 1.0, b.damage * 0.8, 'poison');
+      } else if (b.id === 'agni_guardian' && b.phase >= 2) {
+        [0, Math.PI / 2, Math.PI, -Math.PI / 2].forEach((a) => {
+          b._spawnBossWave(new THREE.Vector3(Math.sin(a), 0, Math.cos(a)), '#fb923c', 12, 1.0, b.damage * 0.75, 'fire');
+        });
+      } else if (b.id === 'mahasura' && b.phase >= 2) {
+        const count = b.phase === 3 ? 6 : 4;
+        for (let k = 0; k < count; k++) {
+          const a = (k / count) * Math.PI * 2 + Math.atan2(aimDir.x, aimDir.z);
+          b._spawnBossWave(new THREE.Vector3(Math.sin(a), 0, Math.cos(a)), b.phase === 3 ? '#f43f5e' : '#a855f7', 14.5, 1.2, b.damage * 0.8, 'cosmic');
+        }
+      }
+
       if (b._distToPlayer <= hitRange) {
         b._onBossAttack(b, b.damage * (b.phase >= 2 ? 1.25 : 1.0));
       }
@@ -204,6 +252,10 @@ export class Boss {
 
     this.stateTimer = 0;
     this.hitFlashTimer = 0;
+    this.burnTimer = 0;
+    this.poisonTimer = 0;
+    this.wings = null;
+    this.projectiles = [];
     this.velocity = new THREE.Vector3();
     this.animSM = null;
 
@@ -238,15 +290,10 @@ export class Boss {
     const s = spec.scale;
 
     if (this.assets) {
-      const rig = this.assets.buildRiggedCharacter({
-        scale: s,
-        bodyColor: spec.color,
-        skinColor: spec.color,
-        accentColor: '#fbbf24',
-        horns: true,
-      });
+      const rig = this.assets.buildBossArchetypeRig(this.id, spec);
       this.rigRoot = rig.root;
       this.bodyMat = rig.bodyMat;
+      this.wings = rig.wings || null;
       this.animSM = new AnimationStateMachine(this.rigRoot, rig.clips);
       g.add(this.rigRoot);
     } else {
@@ -295,7 +342,9 @@ export class Boss {
 
   async _tryLoadCustomGLB() {
     if (!this.assets) return;
-    const loaded = await this.assets.loadGLB(`./assets/models/characters/boss_${this.id}.glb`);
+    const loaded = await this.assets.loadModelBySlug('characters', `boss_${this.id}`, {
+      targetHeight: 1.95 * this.scale,
+    });
     if (!loaded) return;
     if (this.rigRoot) this.group.remove(this.rigRoot);
     this.rigRoot = loaded.scene;
@@ -321,20 +370,26 @@ export class Boss {
     if (this.animSM && !this.animSM.isLocked()) this.animSM.fadeToAction('HitReact', 0.05, true, true);
 
     if (knockDir) this.velocity.addScaledVector(knockDir, 3.2);
+    if (element === 'fire') this.burnTimer = 3.0;
+    if (element === 'poison') this.poisonTimer = 4.0;
 
+    const ratio = this.hp / this.maxHp;
     if (this.id === 'mahasura') {
-      const ratio = this.hp / this.maxHp;
       if (this.phase === 1 && ratio <= 0.66) {
         this.phase = 2;
         this.armor = 100;
       } else if (this.phase === 2 && ratio <= 0.33) {
         this.phase = 3;
       }
+    } else if (this.phase === 1 && ratio <= 0.52) {
+      this.phase = 2;
+      this.armor = Math.max(this.armor, Math.round(this.maxArmor * 0.4));
     }
 
     if (this.hp <= 0) {
       this.alive = false;
       this.group.visible = false;
+      this._clearProjectiles();
       return { killed: true, damage: finalDmg };
     }
     return { killed: false, damage: finalDmg };
@@ -345,8 +400,57 @@ export class Boss {
     this.yukaSM.changeTo('staggered');
   }
 
-  update(dt, player, onBossAttack) {
+  _spawnBossWave(dir, color, speed, radius, damage, element) {
+    const isCrescent = element === 'water' || element === 'wind';
+    const geo = isCrescent ? new THREE.TorusGeometry(radius * 0.6, 0.16, 6, 14, Math.PI) : new THREE.OctahedronGeometry(0.42, 0);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color }));
+    mesh.position.set(this.position.x, this.position.y + 1.35, this.position.z);
+    if (isCrescent) {
+      mesh.rotation.x = Math.PI / 2;
+      mesh.rotation.z = -Math.atan2(dir.x, dir.z);
+    }
+    this.scene.add(mesh);
+    this.projectiles.push({ mesh, dir: dir.clone().normalize(), speed, radius, life: 1.85, damage: Math.round(damage) });
+  }
+
+  _clearProjectiles() {
+    for (const p of this.projectiles) this.scene.remove(p.mesh);
+    this.projectiles.length = 0;
+  }
+
+  update(dt, player, onBossAttack, particles = null) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.life -= dt;
+      p.mesh.position.addScaledVector(p.dir, p.speed * dt);
+      if (player && Math.hypot(p.mesh.position.x - player.position.x, p.mesh.position.z - player.position.z) <= p.radius + 0.65) {
+        onBossAttack(this, p.damage);
+        this.scene.remove(p.mesh);
+        this.projectiles.splice(i, 1);
+      } else if (p.life <= 0) {
+        this.scene.remove(p.mesh);
+        this.projectiles.splice(i, 1);
+      }
+    }
+
     if (!this.alive) return;
+
+    if (this.wings) {
+      const flap = Math.sin(performance.now() * 0.01 + this.home.x) * 0.35;
+      this.wings[0].rotation.z = flap;
+      this.wings[1].rotation.z = -flap;
+    }
+
+    if (this.burnTimer > 0) {
+      this.burnTimer -= dt;
+      this.hp -= 5.5 * dt;
+      if (this.hp <= 0) { this.alive = false; this.group.visible = false; this._clearProjectiles(); return; }
+    }
+    if (this.poisonTimer > 0) {
+      this.poisonTimer -= dt;
+      this.hp -= 5.0 * dt;
+      if (this.hp <= 0) { this.alive = false; this.group.visible = false; this._clearProjectiles(); return; }
+    }
 
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer -= dt;
@@ -355,8 +459,8 @@ export class Boss {
     } else {
       this.bodyMat.emissiveIntensity = 1.0;
       if (this.state === 'staggered') this.bodyMat.emissive.set('#facc15');
-      else if (this.id === 'mahasura' && this.phase === 2) this.bodyMat.emissive.set('#9333ea');
-      else if (this.id === 'mahasura' && this.phase === 3) this.bodyMat.emissive.set('#ef4444');
+      else if (this.phase === 2) this.bodyMat.emissive.set(this.id === 'mahasura' ? '#9333ea' : '#7c2d12');
+      else if (this.phase === 3) this.bodyMat.emissive.set('#ef4444');
       else this.bodyMat.emissive.set('#000000');
     }
 
@@ -368,6 +472,7 @@ export class Boss {
     this._dt = dt;
     this._playerRef = player;
     this._onBossAttack = onBossAttack;
+    this._particlesRef = particles;
     this._distToPlayer = Math.hypot(player.position.x - this.position.x, player.position.z - this.position.z);
     this.activeEncounter = this._distToPlayer < 24;
 

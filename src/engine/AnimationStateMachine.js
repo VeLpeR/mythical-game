@@ -30,10 +30,37 @@ export class AnimationStateMachine {
     this.actions.set(name, action);
   }
 
+  hasAction(name) {
+    return this.actions.has(name);
+  }
+
+  _resolveActionName(name) {
+    if (this.actions.has(name)) return name;
+    const fallbacks = {
+      Sprint: ['Run', 'Walk', 'Idle'],
+      Run: ['Walk', 'Sprint', 'Idle'],
+      Walk: ['Run', 'Idle'],
+      LightAttack_2: ['LightAttack_1', 'HeavySlam'],
+      LightAttack_3: ['LightAttack_1', 'HeavySlam'],
+      HeavySlam: ['LightAttack_1'],
+      CastAstra: ['LightAttack_1', 'Idle'],
+      DodgeRoll: ['Sprint', 'Run'],
+      ParryStance: ['Idle'],
+      HitReact: ['Idle'],
+    };
+    const candidates = fallbacks[name];
+    if (!candidates) return null;
+    for (const c of candidates) {
+      if (this.actions.has(c)) return c;
+    }
+    return null;
+  }
+
   fadeToAction(name, duration = 0.16, loopOnce = false, force = false) {
-    const next = this.actions.get(name);
+    const resolved = this._resolveActionName(name);
+    const next = resolved ? this.actions.get(resolved) : null;
     if (!next) return false;
-    if (!force && this.currentName === name) return true;
+    if (!force && this.currentName === resolved) return true;
 
     const prev = this.currentName ? this.actions.get(this.currentName) : null;
 
@@ -51,7 +78,7 @@ export class AnimationStateMachine {
     if (prev && prev !== next) {
       prev.crossFadeTo(next, duration, true);
     }
-    this.currentName = name;
+    this.currentName = resolved;
     return true;
   }
 

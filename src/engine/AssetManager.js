@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { ProceduralTextures } from '../../assets/textures/ProceduralTextures.js';
+import { MythicShaders } from '../../assets/shaders/MythicShaders.js';
 
 /**
  * Centralized PBR AssetManager supporting .glb (glTF 2.0 + Draco) loading,
@@ -18,6 +19,7 @@ export class AssetManager {
 
     this.modelCache = new Map();
     this.availableModels = null;
+    this.manifestMetadata = {};
     this._manifestPromise = null;
     this.materials = this._createPBRMaterials();
     this.sharedClips = this._createProceduralAnimationClips();
@@ -30,10 +32,12 @@ export class AssetManager {
         .then((r) => (r.ok ? r.json() : { files: [] }))
         .then((data) => {
           this.availableModels = new Set(Array.isArray(data.files) ? data.files : []);
+          this.manifestMetadata = (data && typeof data.metadata === 'object' && data.metadata) ? data.metadata : {};
           return this.availableModels;
         })
         .catch(() => {
           this.availableModels = new Set();
+          this.manifestMetadata = {};
           return this.availableModels;
         });
     }
@@ -128,7 +132,7 @@ export class AssetManager {
   }
 
   /**
-   * Attempts to load a custom .glb from assets/models/ (cached), automatically normalizing
+   * Attempts to load a custom .glb/.gltf from assets/models/ (cached), automatically normalizing
    * scale, bounding-box grounding (feet at y = 0), and animation clip naming.
    */
   async loadGLB(url, opts = {}) {
@@ -158,27 +162,38 @@ export class AssetManager {
       }
     }
 
+    const meta = this.manifestMetadata[url] || {};
+    const rotateY = opts.rotateY ?? meta.rotateY ?? 0;
+    const targetHeight = opts.targetHeight ?? meta.targetHeight ?? null;
+
     const cloned = SkeletonUtils.clone(gltf.scene);
     const wrapper = new THREE.Group();
     wrapper.add(cloned);
 
-    if (opts.rotateY) cloned.rotation.y = opts.rotateY;
+    if (rotateY) cloned.rotation.y = rotateY;
+    cloned.updateMatrixWorld(true);
 
     // Normalize bounding box height & ground cleanly at y = 0
-    if (opts.targetHeight) {
+    if (targetHeight) {
       const box = new THREE.Box3().setFromObject(cloned);
       const size = new THREE.Vector3();
       box.getSize(size);
       if (size.y > 0.001) {
-        const s = opts.targetHeight / size.y;
+        const s = targetHeight / size.y;
         cloned.scale.multiplyScalar(s);
+        cloned.updateMatrixWorld(true);
       }
+    }
+
+    if (opts.ground !== false) {
       const box2 = new THREE.Box3().setFromObject(cloned);
-      const center = new THREE.Vector3();
-      box2.getCenter(center);
-      cloned.position.x -= center.x;
-      cloned.position.z -= center.z;
-      cloned.position.y -= box2.min.y;
+      if (Number.isFinite(box2.min.y)) {
+        const center = new THREE.Vector3();
+        box2.getCenter(center);
+        cloned.position.x -= center.x;
+        cloned.position.z -= center.z;
+        cloned.position.y -= box2.min.y;
+      }
     }
 
     return {
@@ -187,8 +202,32 @@ export class AssetManager {
     };
   }
 
+  async loadModelBySlug(folder, slug, opts = {}) {
+    const manifest = await this._ensureManifest();
+    for (const ext of ['glb', 'gltf']) {
+      const url = `./assets/models/${folder}/${slug}.${ext}`;
+      if (manifest.has(url)) {
+        return this.loadGLB(url, opts);
+      }
+    }
+    return null;
+  }
+
+  async loadStructureGLB(slug, targetGroup, opts = {}) {
+    const loaded = await this.loadModelBySlug('structures', slug, opts);
+    if (!loaded || !targetGroup) return null;
+    const keep = [];
+    for (const child of targetGroup.children) {
+      if (child.userData && child.userData.keepOnGLB) keep.push(child);
+    }
+    targetGroup.clear();
+    keep.forEach((c) => targetGroup.add(c));
+    targetGroup.add(loaded.scene);
+    return loaded.scene;
+  }
+
   async loadWeaponGLB(weaponId) {
-    const loaded = await this.loadGLB(`./assets/models/weapons/${weaponId}.glb`, { targetHeight: 1.25 });
+    const loaded = await this.loadModelBySlug('weapons', weaponId, { targetHeight: 1.25 });
     return loaded ? loaded.scene : null;
   }
 
@@ -196,14 +235,17 @@ export class AssetManager {
     if (!clips || clips.length === 0) return [];
     const mapped = [...clips];
     const rules = [
-      ['Idle', /idle|stand|breath/i],
-      ['Walk', /walk|stroll/i],
+      ['Idle', /idle|stand|breath|rest/i],
+      ['Walk', /walk|stroll|march/i],
       ['Run', /run|jog/i],
-      ['Sprint', /sprint|dash/i],
-      ['DodgeRoll', /roll|dodge|evade/i],
-      ['LightAttack_1', /attack|slash|swing|strike/i],
-      ['HeavySlam', /heavy|slam|smash/i],
-      ['HitReact', /hit|hurt|damage/i],
+      ['Sprint', /sprint|dash|gallop/i],
+      ['DodgeRoll', /roll|dodge|evade|jump/i],
+      ['LightAttack_1', /attack|slash|swing|strike|bite|punch|hit_1/i],
+      ['LightAttack_2', /attack.?2|slash.?2|combo.?2/i],
+      ['LightAttack_3', /attack.?3|slash.?3|combo.?3/i],
+      ['HeavySlam', /heavy|slam|smash|special|cast/i],
+      ['CastAstra', /cast|spell|magic|channel/i],
+      ['HitReact', /hit|hurt|damage|flinch/i],
       ['Death', /death|die|fall/i],
     ];
     for (const [targetName, rx] of rules) {
@@ -291,8 +333,10 @@ export class AssetManager {
 
     root.add(hips);
 
-    const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.56, metalness: 0.18 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.65 });
+    const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.54, metalness: 0.22 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.62 });
+    MythicShaders.applyRimLightShader(bodyMat, horns ? '#fb7185' : '#fde68a', 3.0, horns ? 0.35 : 0.45);
+    MythicShaders.applyRimLightShader(skinMat, horns ? '#fb7185' : '#fde68a', 3.2, 0.32);
     const trimMat = new THREE.MeshStandardMaterial({ color: accentColor, metalness: 0.85, roughness: 0.24 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#d97706', metalness: 0.82, roughness: 0.28 });
 
@@ -430,7 +474,18 @@ export class AssetManager {
       bodyMat,
       capeMesh,
       dhotiGroup,
-      sockets: { Hand_R: handR, Hand_L: handL, Spine_Back: spineBack, Chest: chest, Hips: hips },
+      sockets: {
+        Hand_R: handR,
+        Hand_L: handL,
+        Arm_L: armL,
+        Arm_R: armR,
+        Leg_L: legL,
+        Leg_R: legR,
+        Spine_Back: spineBack,
+        Chest: chest,
+        Head: head,
+        Hips: hips,
+      },
       clips: this.sharedClips,
     };
   }
@@ -659,55 +714,74 @@ export class AssetManager {
     const g = new THREE.Group();
     g.position.set(x, y, z);
 
-    // Stepped Stone Plinth
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.35, 3.6, 0.45, 10), this.materials.sandstone);
-    plinth.position.y = 0.22;
+    // 2-tier Stepped Stone Plinth + Veranda Bevel
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.45, 3.75, 0.35, 10), this.materials.sandstone);
+    plinth.position.y = 0.17;
     plinth.receiveShadow = true;
-    g.add(plinth);
+    const plinthTrim = new THREE.Mesh(new THREE.CylinderGeometry(3.15, 3.35, 0.22, 10), this.materials.gold);
+    plinthTrim.position.y = 0.44;
+    g.add(plinth, plinthTrim);
 
-    // Plastered Wattle Wall
+    // Plastered Wattle Wall + Waist Molding
     const wall = new THREE.Mesh(new THREE.CylinderGeometry(2.75, 2.85, 2.6, 10), this.materials.plaster);
-    wall.position.y = 1.7;
+    wall.position.y = 1.8;
     wall.castShadow = true;
     wall.receiveShadow = true;
-    g.add(wall);
+    const cornice = new THREE.Mesh(new THREE.TorusGeometry(2.85, 0.11, 6, 16), this.materials.timber);
+    cornice.rotation.x = Math.PI / 2;
+    cornice.position.y = 3.05;
+    g.add(wall, cornice);
 
     // Timber Frame Posts (6 posts around perimeter)
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 2.8, 6), this.materials.timber);
-      post.position.set(Math.cos(a) * 2.88, 1.75, Math.sin(a) * 2.88);
+      post.position.set(Math.cos(a) * 2.88, 1.85, Math.sin(a) * 2.88);
       post.castShadow = true;
       g.add(post);
     }
 
-    // Double-layered Thatched Eaves + Finial
-    const lowerRoof = new THREE.Mesh(new THREE.ConeGeometry(4.1, 1.4, 10), this.materials.thatch);
-    lowerRoof.position.y = 3.55;
+    // Carved Side Lattice Windows
+    [-2.78, 2.78].forEach((wx) => {
+      const winFrame = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.95, 0.95), this.materials.timber);
+      winFrame.position.set(wx, 1.95, 0);
+      const winGlow = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.65, 0.65), new THREE.MeshBasicMaterial({ color: '#fbbf24' }));
+      winGlow.position.set(wx, 1.95, 0);
+      g.add(winFrame, winGlow);
+    });
+
+    // Double-layered Thatched Eaves + Brass Rim + Kalasha Finial
+    const lowerRoof = new THREE.Mesh(new THREE.ConeGeometry(4.2, 1.4, 10), this.materials.thatch);
+    lowerRoof.position.y = 3.65;
     lowerRoof.castShadow = true;
     g.add(lowerRoof);
 
-    const upperRoof = new THREE.Mesh(new THREE.ConeGeometry(2.75, 1.55, 10), this.materials.thatch);
-    upperRoof.position.y = 4.45;
+    const upperRoof = new THREE.Mesh(new THREE.ConeGeometry(2.8, 1.55, 10), this.materials.thatch);
+    upperRoof.position.y = 4.55;
     upperRoof.castShadow = true;
     g.add(upperRoof);
 
-    const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), this.materials.gold);
-    finial.position.y = 5.3;
+    const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.3, 0), this.materials.gold);
+    finial.position.y = 5.45;
     g.add(finial);
 
-    // Timber Doorway Portico + Flickering Oil Lamp (Diya)
-    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.3, 2.1, 0.45), this.materials.timber);
-    doorFrame.position.set(0, 1.45, 2.75);
-    g.add(doorFrame);
+    // Timber Doorway Portico + Veranda Step + Oil Lamp (Diya)
+    const doorStep = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.28, 1.0), this.materials.sandstone);
+    doorStep.position.set(0, 0.25, 3.25);
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.45, 2.2, 0.5), this.materials.timber);
+    doorFrame.position.set(0, 1.55, 2.75);
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.24, 0.65), this.materials.gold);
+    lintel.position.set(0, 2.72, 2.8);
+    g.add(doorStep, doorFrame, lintel);
 
     const diya = new THREE.Mesh(
       new THREE.SphereGeometry(0.14, 8, 8),
       new THREE.MeshBasicMaterial({ color: '#ff9e2c' })
     );
-    diya.position.set(0.95, 1.35, 2.95);
+    diya.position.set(0.95, 1.45, 2.95);
     g.add(diya);
 
+    this.loadStructureGLB('gurukul_hut', g, { targetHeight: 5.8 });
     return g;
   }
 
@@ -715,35 +789,45 @@ export class AssetManager {
     const g = new THREE.Group();
     g.position.set(x, y, z);
 
-    const mat = colorHex === '#991b1b' ? this.materials.obsidian : this.materials.sandstone;
+    const isCitadel = colorHex === '#991b1b';
+    const mat = isCitadel ? this.materials.obsidian : this.materials.sandstone;
 
     [-4.5, 4.5].forEach((px) => {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.8, 2.2), mat);
-      base.position.set(px, 0.4, 0);
+      const step = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.45, 2.6), mat);
+      step.position.set(px, 0.22, 0);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.65, 2.1), mat);
+      base.position.set(px, 0.75, 0);
       base.receiveShadow = true;
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.8, 5.4, 8), mat);
-      shaft.position.set(px, 3.4, 0);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.82, 5.2, 8), mat);
+      shaft.position.set(px, 3.6, 0);
       shaft.castShadow = true;
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.7, 1.9), this.materials.gold);
-      cap.position.set(px, 6.2, 0);
-      g.add(base, shaft, cap);
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 0.72, 0.35, 8), this.materials.gold);
+      collar.position.set(px, 5.75, 0);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.65, 1.95), this.materials.gold);
+      cap.position.set(px, 6.25, 0);
+      g.add(step, base, shaft, collar, cap);
     });
 
-    // Double-tiered Torana Beams + Kalasha Finials
-    const beam1 = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.9, 1.4), mat);
-    beam1.position.set(0, 6.9, 0);
+    // Double-tiered Torana Beams + Curved Arch Bracket + Medallion + Kalasha Finials
+    const beam1 = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.9, 1.45), mat);
+    beam1.position.set(0, 6.95, 0);
     beam1.castShadow = true;
-    const beam2 = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.7, 1.1), this.materials.timber);
-    beam2.position.set(0, 7.85, 0);
+    const beam2 = new THREE.Mesh(new THREE.BoxGeometry(10.4, 0.7, 1.15), isCitadel ? this.materials.obsidian : this.materials.timber);
+    beam2.position.set(0, 7.9, 0);
     beam2.castShadow = true;
-    g.add(beam1, beam2);
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(3.8, 0.24, 6, 18, Math.PI), this.materials.gold);
+    arch.position.set(0, 3.1, 0);
+    const emblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), new THREE.MeshBasicMaterial({ color: isCitadel ? '#ef4444' : '#fbbf24' }));
+    emblem.position.set(0, 7.45, 0.78);
+    g.add(beam1, beam2, arch, emblem);
 
-    [-3, 0, 3].forEach((kx) => {
-      const kalash = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.9, 8), this.materials.gold);
-      kalash.position.set(kx, 8.6, 0);
+    [-3.2, 0, 3.2].forEach((kx) => {
+      const kalash = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.95, 8), this.materials.gold);
+      kalash.position.set(kx, 8.7, 0);
       g.add(kalash);
     });
 
+    this.loadStructureGLB(isCitadel ? 'citadel_gate' : 'torana_gate', g, { targetHeight: 9.2 });
     return g;
   }
 
@@ -751,32 +835,39 @@ export class AssetManager {
     const g = new THREE.Group();
     g.position.set(x, y, z);
 
-    // 2-step Mandapa Platform
-    const step1 = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.45, 5.2), this.materials.sandstone);
+    // 2-step Mandapa Platform + Brass Rim
+    const step1 = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.45, 5.4), this.materials.sandstone);
     step1.position.y = 0.22;
     step1.receiveShadow = true;
-    const step2 = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.4, 4.0), this.materials.sandstone);
+    const step2 = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.4, 4.2), this.materials.sandstone);
     step2.position.y = 0.62;
     step2.receiveShadow = true;
-    g.add(step1, step2);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(4.35, 0.14, 4.35), this.materials.gold);
+    rim.position.y = 0.85;
+    g.add(step1, step2, rim);
 
-    // 4 Corner Carved Pillars supporting Mandapa Canopy
-    [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]].forEach(([px, pz]) => {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 3.0, 8), this.materials.sandstone);
-      p.position.set(px, 2.2, pz);
+    // 4 Corner Carved Pillars supporting Mandapa Canopy + Corner Diyas
+    [[-1.65, -1.65], [1.65, -1.65], [-1.65, 1.65], [1.65, 1.65]].forEach(([px, pz]) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 3.0, 8), this.materials.sandstone);
+      p.position.set(px, 2.25, pz);
       p.castShadow = true;
-      g.add(p);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 0.55), this.materials.gold);
+      cap.position.set(px, 3.72, pz);
+      g.add(p, cap);
     });
 
-    const canopy = new THREE.Mesh(new THREE.ConeGeometry(3.2, 1.35, 4), this.materials.sandstone);
+    const canopy = new THREE.Mesh(new THREE.ConeGeometry(3.35, 1.35, 4), this.materials.sandstone);
     canopy.rotation.y = Math.PI / 4;
-    canopy.position.y = 4.35;
+    canopy.position.y = 4.45;
     canopy.castShadow = true;
-    g.add(canopy);
+    const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), this.materials.gold);
+    finial.position.y = 5.25;
+    g.add(canopy, finial);
 
     // Brass Fire Altar (Agni-Kund)
     const kund = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.65, 0.75, 8), this.materials.gold);
-    kund.position.y = 1.15;
+    kund.position.y = 1.22;
+    kund.userData.keepOnGLB = true;
     g.add(kund);
 
     const flame = new THREE.Mesh(
@@ -788,12 +879,15 @@ export class AssetManager {
       })
     );
     flame.position.y = 1.85;
+    flame.userData.keepOnGLB = true;
     g.add(flame);
 
     const light = new THREE.PointLight('#ff8c24', discovered ? 2.8 : 0, 16);
     light.position.y = 2.4;
+    light.userData.keepOnGLB = true;
     g.add(light);
 
+    this.loadStructureGLB('agni_shrine', g, { targetHeight: 5.2 });
     return { group: g, flame, light };
   }
 
@@ -802,38 +896,55 @@ export class AssetManager {
     g.position.set(x, y, z);
     const mat = obsidian ? this.materials.obsidian : this.materials.sandstone;
 
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.7, 5.2), mat);
+    plinth.position.y = 0.35;
+    plinth.receiveShadow = true;
+    g.add(plinth);
+
+    const portalArch = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.4, 4.7), new THREE.MeshBasicMaterial({ color: obsidian ? '#450a0a' : '#1e1b2e' }));
+    portalArch.position.y = 1.4;
+    g.add(portalArch);
+
     for (let tier = 0; tier < 4; tier++) {
       const w = 6.2 - tier * 1.15;
       const d = 4.4 - tier * 0.75;
       const h = 2.2;
       const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      box.position.y = 1.1 + tier * 2.1;
+      box.position.y = 1.4 + tier * 2.1;
       box.castShadow = true;
       box.receiveShadow = true;
       g.add(box);
 
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.25, d + 0.3), this.materials.gold);
-      trim.position.y = 2.15 + tier * 2.1;
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.32, 0.25, d + 0.32), this.materials.gold);
+      trim.position.y = 2.45 + tier * 2.1;
       g.add(trim);
     }
 
     const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.0, 1.4, 8), this.materials.gold);
-    crown.position.y = 9.2;
-    g.add(crown);
+    crown.position.y = 9.5;
+    const kalash = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.9, 8), this.materials.gold);
+    kalash.position.y = 10.6;
+    g.add(crown, kalash);
+
+    this.loadStructureGLB(obsidian ? 'obsidian_gopuram' : 'temple_gopuram', g, { targetHeight: 11.0 });
     return g;
   }
 
   buildMossyColonnadePillar(x, y, z, height = 5.5) {
     const g = new THREE.Group();
     g.position.set(x, y, z);
-    const base = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.8, 2.1), this.materials.mossyStone);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.8, 2.2), this.materials.mossyStone);
     base.position.y = 0.4;
+    const trim = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.18, 0.35, 10), this.materials.gold);
+    trim.position.y = 0.92;
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.92, height, 10), this.materials.mossyStone);
     shaft.position.y = height / 2 + 0.6;
     shaft.castShadow = true;
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.65, 2.0), this.materials.mossyStone);
-    cap.position.y = height + 0.8;
-    g.add(base, shaft, cap);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.65, 2.1), this.materials.mossyStone);
+    cap.position.y = height + 0.85;
+    g.add(base, trim, shaft, cap);
+
+    this.loadStructureGLB('mossy_pillar', g, { targetHeight: height + 1.2 });
     return g;
   }
 
@@ -846,89 +957,285 @@ export class AssetManager {
     spire.position.y = 4.2;
     spire.castShadow = true;
     const vein = new THREE.Mesh(
-      new THREE.TorusGeometry(1.15, 0.1, 6, 12),
+      new THREE.TorusGeometry(1.18, 0.11, 6, 12),
       new THREE.MeshBasicMaterial({ color: '#f97316' })
     );
     vein.rotation.x = Math.PI / 2;
     vein.position.y = 2.6;
-    g.add(base, spire, vein);
+    const vein2 = new THREE.Mesh(
+      new THREE.TorusGeometry(0.78, 0.08, 6, 12),
+      new THREE.MeshBasicMaterial({ color: '#fde047' })
+    );
+    vein2.rotation.x = Math.PI / 2;
+    vein2.position.y = 4.2;
+    g.add(base, spire, vein, vein2);
+
+    this.loadStructureGLB('obsidian_pillar', g, { targetHeight: 7.5 });
     return g;
   }
 
   buildEnemyArchetypeRig(typeKey, spec) {
+    const paletteMap = {
+      asura_scout: { body: '#991b1b', skin: '#7f1d1d', accent: '#fde047' },
+      rakshasa: { body: '#3b0764', skin: '#450a0a', accent: '#f59e0b' },
+      agni_imp: { body: '#ea580c', skin: '#9a3412', accent: '#fde047' },
+      jala_serpent: { body: '#0284c7', skin: '#0f766e', accent: '#67e8f9' },
+      vayu_harpy: { body: '#6d28d9', skin: '#4c1d95', accent: '#ddd6fe' },
+    };
+    const pal = paletteMap[typeKey] || { body: spec.color, skin: spec.color, accent: '#fef08a' };
+
     const rig = this.buildRiggedCharacter({
       scale: spec.scale,
-      bodyColor: spec.color,
-      skinColor: spec.color,
-      accentColor: typeKey === 'agni_imp' ? '#fde047' : typeKey === 'jala_serpent' ? '#7dd3fc' : '#fef08a',
+      bodyColor: pal.body,
+      skinColor: pal.skin,
+      accentColor: pal.accent,
       horns: true,
       airborne: spec.airborne,
     });
 
-    const { Chest, Head, Hand_R, Hand_L } = rig.sockets;
-    const weaponMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.85, roughness: 0.25 });
+    const { Chest, Head, Hand_R, Hand_L, Arm_L, Arm_R, Leg_L, Leg_R, Hips } = rig.sockets;
+    const steelMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.88, roughness: 0.22 });
+    const emberMat = new THREE.MeshBasicMaterial({ color: '#fb923c' });
 
     if (typeKey === 'asura_scout') {
-      // Agile twin-blade raider
-      rig.root.scale.set(spec.scale * 0.88, spec.scale * 1.02, spec.scale * 0.88);
+      // Lean, agile crimson raider with curved twin scimitars & spiked crest
+      rig.root.scale.set(spec.scale * 0.86, spec.scale * 1.02, spec.scale * 0.86);
+      if (Head) {
+        const crest = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.36, 5), this.materials.gold);
+        crest.position.set(0, 0.4, -0.05);
+        crest.rotation.x = -0.35;
+        Head.add(crest);
+      }
       [Hand_R, Hand_L].forEach((hand) => {
         if (!hand) return;
-        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.72, 0.11), weaponMat);
-        blade.position.set(0, 0.26, 0.24);
+        const guard = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.08), this.materials.gold);
+        guard.position.set(0, 0.02, 0.14);
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.78, 0.12), steelMat);
+        blade.position.set(0, 0.28, 0.28);
         blade.rotation.x = Math.PI * 0.42;
-        hand.add(blade);
+        hand.add(guard, blade);
       });
     } else if (typeKey === 'rakshasa') {
-      // Broad-shouldered brute with heavy obsidian cleaver/club
-      rig.root.scale.set(spec.scale * 1.24, spec.scale * 1.08, spec.scale * 1.18);
+      // Hulking, broad-shouldered brute with heavy shoulder armor, fangs & obsidian war-cleaver
+      rig.root.scale.set(spec.scale * 1.28, spec.scale * 1.12, spec.scale * 1.22);
+      if (Chest) {
+        const chestPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.3, 0.56, 8), this.materials.obsidian);
+        chestPlate.position.y = 0.14;
+        chestPlate.scale.set(1.12, 1.0, 0.85);
+        Chest.add(chestPlate);
+      }
+      [Arm_L, Arm_R].forEach((arm, idx) => {
+        if (!arm) return;
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.44, 5), this.materials.gold);
+        spike.position.set(idx === 0 ? -0.18 : 0.18, 0.14, 0);
+        spike.rotation.z = idx === 0 ? 0.65 : -0.65;
+        arm.add(spike);
+      });
+      if (Head) {
+        [-0.09, 0.09].forEach((tx) => {
+          const tusk = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.16, 5), new THREE.MeshStandardMaterial({ color: '#fef3c7' }));
+          tusk.position.set(tx, 0.04, 0.22);
+          tusk.rotation.x = 0.25;
+          Head.add(tusk);
+        });
+      }
       if (Hand_R) {
-        const club = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.06, 1.35, 7), this.materials.obsidian);
-        club.position.set(0, 0.4, 0.35);
+        const club = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.07, 1.45, 7), this.materials.obsidian);
+        club.position.set(0, 0.42, 0.38);
         club.rotation.x = Math.PI * 0.42;
-        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.28, 5), this.materials.gold);
-        spike.position.y = 0.72;
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 5), this.materials.gold);
+        spike.position.y = 0.78;
         club.add(spike);
         Hand_R.add(club);
       }
     } else if (typeKey === 'agni_imp') {
-      // Compact hunched ember skirmisher with blazing flame-crown crest
-      rig.root.scale.set(spec.scale * 0.85, spec.scale * 0.82, spec.scale * 0.85);
-      if (Head) {
-        const flameCrest = new THREE.Mesh(
-          new THREE.ConeGeometry(0.22, 0.48, 6),
-          new THREE.MeshBasicMaterial({ color: '#fb923c' })
-        );
-        flameCrest.position.set(0, 0.44, -0.02);
-        Head.add(flameCrest);
+      // Compact, hunched ember-skinned skirmisher with blazing flame crown, molten core & ember claws
+      rig.root.scale.set(spec.scale * 0.84, spec.scale * 0.8, spec.scale * 0.84);
+      if (Chest) {
+        const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), new THREE.MeshBasicMaterial({ color: '#fde047' }));
+        core.position.set(0, 0.14, 0.24);
+        Chest.add(core);
       }
+      if (Head) {
+        for (let i = -1; i <= 1; i++) {
+          const flameCrest = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.46 - Math.abs(i) * 0.1, 5), emberMat);
+          flameCrest.position.set(i * 0.11, 0.44, -0.02);
+          flameCrest.rotation.z = -i * 0.28;
+          Head.add(flameCrest);
+        }
+      }
+      [Hand_R, Hand_L].forEach((hand) => {
+        if (!hand) return;
+        const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), emberMat);
+        orb.position.set(0, 0.05, 0.18);
+        hand.add(orb);
+      });
     } else if (typeKey === 'jala_serpent') {
-      // Sleek aquatic naga attacker with flared cobra hood & dorsal crest
+      // Sleek aquatic naga attacker with flared cobra hood, serpentine tail & glowing coral trident
+      if (Leg_L) Leg_L.visible = false;
+      if (Leg_R) Leg_R.visible = false;
+      if (Hips) {
+        const tailMat = new THREE.MeshStandardMaterial({ color: '#0f766e', roughness: 0.45, metalness: 0.25 });
+        for (let i = 0; i < 4; i++) {
+          const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.24 - i * 0.045, 0.22 - i * 0.045, 0.38, 8), tailMat);
+          seg.position.set(0, -0.25 - i * 0.2, -0.14 - i * 0.28);
+          seg.rotation.x = 0.55 + i * 0.18;
+          Hips.add(seg);
+        }
+      }
       if (Head) {
         const hood = new THREE.Mesh(
-          new THREE.SphereGeometry(0.34, 10, 8),
-          new THREE.MeshStandardMaterial({ color: '#0ea5e9', roughness: 0.4, metalness: 0.3 })
+          new THREE.SphereGeometry(0.36, 10, 8),
+          new THREE.MeshStandardMaterial({ color: '#0ea5e9', roughness: 0.35, metalness: 0.35 })
         );
-        hood.scale.set(1.45, 1.15, 0.32);
-        hood.position.set(0, 0.16, -0.14);
+        hood.scale.set(1.55, 1.2, 0.32);
+        hood.position.set(0, 0.16, -0.12);
         Head.add(hood);
       }
       if (Chest) {
-        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.55, 0.26), new THREE.MeshBasicMaterial({ color: '#38bdf8' }));
-        fin.position.set(0, 0.18, -0.26);
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 0.32), new THREE.MeshBasicMaterial({ color: '#38bdf8' }));
+        fin.position.set(0, 0.18, -0.28);
         Chest.add(fin);
       }
+      if (Hand_R) {
+        const spear = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.55, 6), this.materials.gold);
+        spear.position.set(0, 0.32, 0.3);
+        spear.rotation.x = Math.PI * 0.42;
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 5), new THREE.MeshBasicMaterial({ color: '#67e8f9' }));
+        tip.position.y = 0.88;
+        spear.add(tip);
+        Hand_R.add(spear);
+      }
     } else if (typeKey === 'vayu_harpy') {
-      // Winged airborne striker with twin feathered wings
-      const wingMat = new THREE.MeshStandardMaterial({ color: '#a78bfa', emissive: '#4c1d95', emissiveIntensity: 0.35, side: THREE.DoubleSide });
+      // Airborne wind striker with multi-feathered swept wings, wind talons & storm crest
+      const wingMat = new THREE.MeshStandardMaterial({ color: '#a78bfa', emissive: '#4c1d95', emissiveIntensity: 0.42, side: THREE.DoubleSide });
+      const featherTipMat = new THREE.MeshBasicMaterial({ color: '#ddd6fe', side: THREE.DoubleSide });
       const wings = [];
       [-1, 1].forEach((side) => {
-        const wing = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 0.58), wingMat);
-        wing.position.set(side * 0.72, 0.26, -0.18);
-        wing.rotation.y = side * 0.28;
-        if (Chest) Chest.add(wing);
-        wings.push(wing);
+        const wingRoot = new THREE.Group();
+        wingRoot.position.set(side * 0.35, 0.28, -0.18);
+        for (let f = 0; f < 3; f++) {
+          const feather = new THREE.Mesh(new THREE.BoxGeometry(0.95 - f * 0.16, 0.22, 0.04), f === 0 ? featherTipMat : wingMat);
+          feather.position.set(side * (0.48 - f * 0.06), 0.12 - f * 0.16, -f * 0.06);
+          feather.rotation.z = side * (0.28 - f * 0.24);
+          feather.rotation.y = side * 0.25;
+          wingRoot.add(feather);
+        }
+        if (Chest) Chest.add(wingRoot);
+        wings.push(wingRoot);
+      });
+      if (Head) {
+        const crest = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.45, 5), featherTipMat);
+        crest.position.set(0, 0.4, -0.14);
+        crest.rotation.x = -0.65;
+        Head.add(crest);
+      }
+      rig.wings = wings;
+    }
+
+    return rig;
+  }
+
+  buildBossArchetypeRig(bossId, spec) {
+    const isMahasura = bossId === 'mahasura';
+    const accentMap = {
+      vanguard_captain: '#fbbf24',
+      agni_guardian: '#fb923c',
+      varuna_guardian: '#38bdf8',
+      vayu_guardian: '#c4b5fd',
+      kumbha_rakshasa: '#4ade80',
+      takshaka_spawn: '#10b981',
+      mahasura: '#f43f5e',
+    };
+    const accent = accentMap[bossId] || '#fbbf24';
+
+    const rig = this.buildRiggedCharacter({
+      scale: spec.scale,
+      bodyColor: spec.color,
+      skinColor: spec.color,
+      accentColor: accent,
+      horns: true,
+    });
+
+    const { Chest, Head, Hand_R, Hand_L, Arm_L, Arm_R } = rig.sockets;
+    const accentMat = new THREE.MeshBasicMaterial({ color: accent });
+
+    // Boss armored breastplate + shoulder spikes
+    if (Chest) {
+      const armor = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.32, 0.58, 10), this.materials.obsidian);
+      armor.position.y = 0.14;
+      armor.scale.set(1.14, 1.0, 0.88);
+      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), accentMat);
+      core.position.set(0, 0.16, 0.31);
+      Chest.add(armor, core);
+    }
+
+    [Arm_L, Arm_R].forEach((arm, idx) => {
+      if (!arm) return;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.48, 6), this.materials.gold);
+      spike.position.set(idx === 0 ? -0.2 : 0.2, 0.14, 0);
+      spike.rotation.z = idx === 0 ? 0.65 : -0.65;
+      arm.add(spike);
+    });
+
+    if (Head) {
+      const crown = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.06, 6, 12), this.materials.gold);
+      crown.rotation.x = Math.PI / 2;
+      crown.position.y = 0.42;
+      Head.add(crown);
+    }
+
+    // Boss signature weapon or wings
+    if (bossId === 'varuna_guardian' && Hand_R) {
+      const trident = this.buildTrishulaHalo();
+      trident.scale.setScalar(0.65);
+      trident.position.set(0, 0.35, 0.32);
+      trident.rotation.x = Math.PI * 0.42;
+      Hand_R.add(trident);
+    } else if ((bossId === 'vayu_guardian' || isMahasura) && Chest) {
+      const wingMat = new THREE.MeshStandardMaterial({
+        color: isMahasura ? '#4c0519' : '#7c3aed',
+        emissive: accent,
+        emissiveIntensity: 0.45,
+        side: THREE.DoubleSide,
+      });
+      const wings = [];
+      [-1, 1].forEach((side) => {
+        const w = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.42, 0.06), wingMat);
+        w.position.set(side * 0.85, 0.32, -0.26);
+        w.rotation.z = side * 0.3;
+        w.rotation.y = side * 0.3;
+        Chest.add(w);
+        wings.push(w);
       });
       rig.wings = wings;
+    }
+
+    if (Hand_R && bossId !== 'varuna_guardian') {
+      const weaponId = (bossId === 'kumbha_rakshasa' || bossId === 'vanguard_captain') ? 'vajra_gada' : 'khadga';
+      const wMesh = this.buildMythicWeapon(weaponId);
+      wMesh.scale.setScalar(1.25);
+      wMesh.position.set(0, 0.15, 0.25);
+      wMesh.rotation.x = Math.PI * 0.42;
+      Hand_R.add(wMesh);
+    }
+
+    if (isMahasura && Chest && Hand_L) {
+      // Extra demonic secondary arms + floating dark Chakra behind Mahasura
+      [-1, 1].forEach((side) => {
+        const extraArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.48, 4, 8), this.materials.obsidian);
+        extraArm.position.set(side * 0.56, 0.08, -0.14);
+        extraArm.rotation.z = side * 0.9;
+        const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.15, 0), accentMat);
+        orb.position.set(0, -0.34, 0.12);
+        extraArm.add(orb);
+        Chest.add(extraArm);
+      });
+      const offBlade = this.buildMythicWeapon('nagastra');
+      offBlade.scale.setScalar(1.35);
+      offBlade.position.set(0, 0.15, 0.22);
+      offBlade.rotation.x = Math.PI * 0.42;
+      Hand_L.add(offBlade);
     }
 
     return rig;
@@ -938,17 +1245,23 @@ export class AssetManager {
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.rotation.y = rotY;
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.45, 11.5), this.materials.skyStone);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.45, 11.5), this.materials.skyStone);
     deck.receiveShadow = true;
     deck.castShadow = true;
-    g.add(deck);
-    [-1.6, 1.6].forEach((rx) => {
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.16, 11.6), this.materials.gold);
+    trim.position.y = -0.18;
+    g.add(deck, trim);
+    [-1.7, 1.7].forEach((rx) => {
       [-4.2, 0, 4.2].forEach((rz) => {
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 1.5, 6), this.materials.gold);
         post.position.set(rx, 0.85, rz);
-        g.add(post);
+        const cap = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), new THREE.MeshBasicMaterial({ color: '#a78bfa' }));
+        cap.position.set(rx, 1.7, rz);
+        g.add(post, cap);
       });
     });
+
+    this.loadStructureGLB('floating_bridge', g, { targetHeight: 2.2 });
     return g;
   }
 
@@ -956,17 +1269,21 @@ export class AssetManager {
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.rotation.y = rotY;
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.55, 0.35, 6), this.materials.sandstone);
-    plinth.position.y = 0.18;
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.5, 6), this.materials.timber);
-    post.position.y = 1.35;
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.6, 0.38, 6), this.materials.sandstone);
+    plinth.position.y = 0.19;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.55, 6), this.materials.timber);
+    post.position.y = 1.4;
     post.castShadow = true;
-    const board = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.42, 0.14), this.materials.timber);
-    board.position.set(0.3, 2.25, 0);
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.4, 4), new THREE.MeshBasicMaterial({ color: accentHex }));
+    const board = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.44, 0.14), this.materials.timber);
+    board.position.set(0.32, 2.28, 0);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.42, 4), new THREE.MeshBasicMaterial({ color: accentHex }));
     tip.rotation.z = -Math.PI / 2;
-    tip.position.set(1.18, 2.25, 0);
-    g.add(plinth, post, board, tip);
+    tip.position.set(1.22, 2.28, 0);
+    const lantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), new THREE.MeshBasicMaterial({ color: accentHex }));
+    lantern.position.set(0, 2.82, 0);
+    g.add(plinth, post, board, tip, lantern);
+
+    this.loadStructureGLB('signpost', g, { targetHeight: 2.8 });
     return g;
   }
 }

@@ -35,10 +35,10 @@ export const ENEMY_TYPES = {
     armor: 30,
     damage: 19,
     speed: 5.0,
-    aggroRange: 15,
-    attackRange: 2.6,
+    aggroRange: 16,
+    attackRange: 6.2,
     color: '#ea580c',
-    scale: 1.1,
+    scale: 1.05,
     airborne: false,
     element: 'fire',
   },
@@ -47,9 +47,9 @@ export const ENEMY_TYPES = {
     hp: 105,
     armor: 25,
     damage: 17,
-    speed: 5.2,
+    speed: 5.3,
     aggroRange: 15,
-    attackRange: 2.7,
+    attackRange: 3.0,
     color: '#0284c7',
     scale: 1.15,
     airborne: false,
@@ -60,9 +60,9 @@ export const ENEMY_TYPES = {
     hp: 85,
     armor: 0,
     damage: 16,
-    speed: 6.1,
-    aggroRange: 17,
-    attackRange: 2.9,
+    speed: 6.2,
+    aggroRange: 18,
+    attackRange: 5.2,
     color: '#7c3aed',
     scale: 1.0,
     airborne: true,
@@ -85,6 +85,7 @@ class PatrolState extends YUKA.State {
     if (e.animSM && !e.animSM.isLocked()) e.animSM.fadeToAction('Walk', 0.16);
     if (e._distToPlayer <= e.aggroRange) {
       e.yukaSM.changeTo('chase');
+      e._alertSquad();
     }
   }
 }
@@ -121,35 +122,52 @@ class FlankChaseState extends YUKA.State {
 class WindupState extends YUKA.State {
   enter(owner) {
     const e = owner.host;
-    e.stateTimer = 0.6;
+    const durMap = { asura_scout: 0.44, rakshasa: 0.78, agni_imp: 0.58, jala_serpent: 0.52, vayu_harpy: 0.55 };
+    e.stateTimer = durMap[e.typeKey] || 0.6;
+    e._windupTotal = e.stateTimer;
     e.telegraphRing.visible = true;
     e.glintMesh.visible = true;
   }
   execute(owner) {
     const e = owner.host;
     e.stateTimer -= e._dt;
-    const p = 1 - Math.max(0, e.stateTimer / 0.6);
-    e.telegraphRing.scale.setScalar(0.85 + p * 0.45);
+    const p = 1 - Math.max(0, e.stateTimer / (e._windupTotal || 0.6));
+    e.telegraphRing.scale.setScalar(0.85 + p * (e.typeKey === 'rakshasa' ? 0.75 : 0.45));
     e.glintMesh.scale.setScalar(0.6 + Math.sin(p * Math.PI) * 1.3);
     e.glintMesh.rotation.y += e._dt * 12;
+
+    const toP = new THREE.Vector3().subVectors(e._playerRef.position, e.position);
+    toP.y = 0;
+    if (toP.lengthSq() > 0.01) e.group.rotation.y = Math.atan2(toP.x, toP.z);
 
     if (e.stateTimer <= 0) {
       e.telegraphRing.visible = false;
       e.glintMesh.visible = false;
       if (e.animSM) e.animSM.fadeToAction(e.typeKey === 'rakshasa' ? 'HeavySlam' : 'LightAttack_1', 0.06, true, true);
 
-      // Archetype attack dash: Asura Scouts & Agni Imps lunge forward on strike
-      if (e.typeKey === 'asura_scout' || e.typeKey === 'agni_imp' || e.typeKey === 'vayu_harpy') {
-        const dash = new THREE.Vector3().subVectors(e._playerRef.position, e.position);
-        dash.y = 0;
-        if (dash.lengthSq() > 0.01) {
-          dash.normalize();
-          e.position.addScaledVector(dash, 1.45);
-        }
-      }
+      const dir = toP.lengthSq() > 0.01 ? toP.clone().normalize() : new THREE.Vector3(0, 0, 1);
 
-      if (e._distToPlayer <= e.attackRange + 1.15) {
-        e._onAttackHit(e, e._curDamage);
+      if (e.typeKey === 'agni_imp' || e.typeKey === 'vayu_harpy') {
+        // Ranged firebolt / wind-slash projectile + burst
+        e._spawnProjectile(dir, e.typeKey === 'agni_imp' ? '#fb923c' : '#c4b5fd');
+        if (e._particlesRef) {
+          e._particlesRef.emitBurst(e.position.x, e.position.y + 1.3, e.position.z, e.typeKey === 'agni_imp' ? '#fb923c' : '#c4b5fd', 10, 6, 0.35);
+        }
+        if (e._distToPlayer <= 2.6) {
+          e._onAttackHit(e, e._curDamage);
+        }
+      } else {
+        // Melee lunge/slam archetypes
+        if (e.typeKey === 'asura_scout' || e.typeKey === 'jala_serpent') {
+          e.position.addScaledVector(dir, e.typeKey === 'jala_serpent' ? 1.85 : 1.5);
+        } else if (e.typeKey === 'rakshasa' && e._particlesRef) {
+          const slamPt = e.position.clone().addScaledVector(dir, 1.4);
+          e._particlesRef.spawnShockwaveRing(slamPt.x, e.position.y, slamPt.z, '#f97316', 4.2, 0.42);
+        }
+        const reachBonus = e.typeKey === 'rakshasa' ? 1.45 : 1.15;
+        if (e._distToPlayer <= e.attackRange + reachBonus) {
+          e._onAttackHit(e, e._curDamage);
+        }
       }
       e.yukaSM.changeTo('recover');
     }
@@ -213,8 +231,11 @@ export class Enemy {
 
     this.flankSign = Math.random() > 0.5 ? 1 : -1;
     this.ambushNight = Boolean(questTag && questTag.ambushNight);
+    this.squadId = questTag && questTag.squadId ? questTag.squadId : null;
     this.wings = null;
+    this.projectiles = [];
     this.stateTimer = 0;
+    this._windupTotal = 0.6;
     this.patrolAngle = Math.random() * Math.PI * 2;
     this.burnTimer = 0;
     this.poisonTimer = 0;
@@ -290,7 +311,10 @@ export class Enemy {
 
   async _tryLoadCustomGLB() {
     if (!this.assets) return;
-    const loaded = await this.assets.loadGLB(`./assets/models/characters/enemy_${this.typeKey}.glb`);
+    const spec = ENEMY_TYPES[this.typeKey] || ENEMY_TYPES.asura_scout;
+    const loaded = await this.assets.loadModelBySlug('characters', `enemy_${this.typeKey}`, {
+      targetHeight: 1.85 * spec.scale,
+    });
     if (!loaded) return;
     if (this.rigRoot) this.group.remove(this.rigRoot);
     this.rigRoot = loaded.scene;
@@ -334,7 +358,7 @@ export class Enemy {
   }
 
   stagger(duration = 1.4) {
-    const mult = this.typeKey === 'rakshasa' ? 0.55 : 1.0; // Rakshasa Brutes have high stagger resistance
+    const mult = this.typeKey === 'rakshasa' ? 0.45 : 1.0; // Rakshasa Brutes have high stagger resistance
     this.stateTimer = duration * mult;
     this.yukaSM.changeTo('staggered');
   }
@@ -342,9 +366,60 @@ export class Enemy {
   die() {
     this.alive = false;
     this.group.visible = false;
+    for (const p of this.projectiles) this.scene.remove(p.mesh);
+    this.projectiles.length = 0;
   }
 
-  update(dt, player, isNight, onAttackHit) {
+  _alertSquad() {
+    if (!this._allEnemiesRef) return;
+    for (const mate of this._allEnemiesRef) {
+      if (!mate.alive || mate === this) continue;
+      if (mate.ambushNight && !mate.group.visible) continue;
+      const sameSquad = this.squadId && mate.squadId === this.squadId;
+      const closeEnough = mate.position.distanceTo(this.position) <= 12;
+      if ((sameSquad || closeEnough) && mate.state === 'patrol') {
+        mate.yukaSM.changeTo('chase');
+      }
+    }
+  }
+
+  _spawnProjectile(dir, color) {
+    const isWind = this.typeKey === 'vayu_harpy';
+    const geo = isWind ? new THREE.TorusGeometry(0.42, 0.1, 6, 12, Math.PI) : new THREE.OctahedronGeometry(0.28, 0);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color }));
+    mesh.position.set(this.position.x, this.position.y + 1.3, this.position.z);
+    if (isWind) {
+      mesh.rotation.x = Math.PI / 2;
+      mesh.rotation.z = -Math.atan2(dir.x, dir.z);
+    }
+    this.scene.add(mesh);
+    this.projectiles.push({
+      mesh,
+      dir: dir.clone().normalize(),
+      speed: isWind ? 15.5 : 13.0,
+      life: 1.6,
+      damage: this._curDamage,
+    });
+  }
+
+  update(dt, player, isNight, onAttackHit, allEnemies = null, particles = null) {
+    // Update active enemy projectiles even if enemy is defeated
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const pr = this.projectiles[i];
+      pr.life -= dt;
+      pr.mesh.position.addScaledVector(pr.dir, pr.speed * dt);
+      pr.mesh.rotation.y += dt * 8;
+      const hitPlayer = player && Math.hypot(pr.mesh.position.x - player.position.x, pr.mesh.position.z - player.position.z) <= 1.25;
+      if (hitPlayer) {
+        onAttackHit(this, pr.damage);
+        this.scene.remove(pr.mesh);
+        this.projectiles.splice(i, 1);
+      } else if (pr.life <= 0) {
+        this.scene.remove(pr.mesh);
+        this.projectiles.splice(i, 1);
+      }
+    }
+
     if (!this.alive) return;
 
     // Night-time ambush squads remain hidden by day and emerge at night
@@ -354,9 +429,12 @@ export class Enemy {
     }
 
     if (this.wings) {
-      const flap = Math.sin(performance.now() * 0.014 + this.home.x) * 0.45;
+      const flap = Math.sin(performance.now() * 0.015 + this.home.x) * 0.45;
       this.wings[0].rotation.z = flap;
       this.wings[1].rotation.z = -flap;
+      if (this.rigRoot) {
+        this.rigRoot.position.y = Math.sin(performance.now() * 0.005 + this.home.z) * 0.22;
+      }
     }
 
     if (this.burnTimer > 0) {
@@ -376,6 +454,8 @@ export class Enemy {
     this._dt = dt;
     this._playerRef = player;
     this._onAttackHit = onAttackHit;
+    this._allEnemiesRef = allEnemies;
+    this._particlesRef = particles;
     this._distToPlayer = Math.hypot(player.position.x - this.position.x, player.position.z - this.position.z);
 
     if (this.hitFlashTimer > 0) {

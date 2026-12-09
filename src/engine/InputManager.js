@@ -9,6 +9,9 @@ export class InputManager {
     this.mouseDown = new Set();
     this.mousePressed = new Set();
     this.mouseNDC = { x: 0, y: 0 };
+    this.mouseDelta = { x: 0, y: 0 };
+    this._lastClientX = null;
+    this._lastClientY = null;
     this.wheelDelta = 0;
     this.lockedByUI = false;
 
@@ -43,6 +46,12 @@ export class InputManager {
       const rect = this.canvas.getBoundingClientRect();
       this.mouseNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       this.mouseNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      if (this._lastClientX !== null) {
+        this.mouseDelta.x += e.clientX - this._lastClientX;
+        this.mouseDelta.y += e.clientY - this._lastClientY;
+      }
+      this._lastClientX = e.clientX;
+      this._lastClientY = e.clientY;
     };
 
     this._onWheel = (e) => {
@@ -107,6 +116,8 @@ export class InputManager {
   endFrame() {
     this.pressed.clear();
     this.mousePressed.clear();
+    this.mouseDelta.x = 0;
+    this.mouseDelta.y = 0;
     this.wheelDelta = 0;
   }
 
