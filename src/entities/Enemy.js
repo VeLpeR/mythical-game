@@ -306,6 +306,10 @@ export class Enemy {
     this.glintMesh.visible = false;
     g.add(this.glintMesh);
 
+    if (this.assets) {
+      g.add(this.assets.createContactShadow(0.75 * s));
+    }
+
     return g;
   }
 
@@ -318,8 +322,9 @@ export class Enemy {
     if (!loaded) return;
     if (this.rigRoot) this.group.remove(this.rigRoot);
     this.rigRoot = loaded.scene;
+    this._glbMaterials = this.assets.cloneInstanceMaterials(this.rigRoot);
     this.group.add(this.rigRoot);
-    const clips = loaded.animations && loaded.animations.length ? loaded.animations : this.assets.sharedClips;
+    const clips = this.assets.mergeAnimationClips(loaded.animations || []);
     this.animSM = new AnimationStateMachine(this.rigRoot, clips);
   }
 
@@ -462,11 +467,26 @@ export class Enemy {
       this.hitFlashTimer -= dt;
       this.bodyMat.emissive.set('#ffffff');
       this.bodyMat.emissiveIntensity = 1.65;
+      if (this._glbMaterials) {
+        for (const m of this._glbMaterials) {
+          if (m.emissive) {
+            m.emissive.set('#ffffff');
+            m.emissiveIntensity = 0.9;
+          }
+        }
+      }
     } else {
       this.bodyMat.emissiveIntensity = 1.0;
-      this.bodyMat.emissive.set(
-        this.state === 'staggered' ? '#facc15' : isNight ? '#450a0a' : '#000000'
-      );
+      const targetHex = this.state === 'staggered' ? '#facc15' : isNight ? '#450a0a' : '#000000';
+      this.bodyMat.emissive.set(targetHex);
+      if (this._glbMaterials) {
+        for (const m of this._glbMaterials) {
+          if (m.emissive) {
+            m.emissive.set(targetHex);
+            m.emissiveIntensity = targetHex === '#000000' ? 0.0 : 0.42;
+          }
+        }
+      }
     }
 
     if (this.velocity.lengthSq() > 0.01) {

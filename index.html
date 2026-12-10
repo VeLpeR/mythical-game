@@ -43,19 +43,19 @@
           <div class="controls-grid">
             <div><kbd>W A S D</kbd> / <kbd>Arrows</kbd> Move (<kbd>Shift</kbd> Sprint)</div>
             <div><kbd>Space</kbd> Dodge Roll (i-frames)</div>
-            <div><kbd>Left Click</kbd> Aim &amp; Light Combo</div>
-            <div><kbd>Right Click</kbd> / <kbd>K</kbd> Aimed Heavy Strike</div>
+            <div><kbd>Left Click</kbd> Crosshair Combo Attack</div>
+            <div><kbd>Right Click</kbd> Heavy Slam / Bow Aim (<kbd>K</kbd>)</div>
             <div><kbd>F</kbd> / <kbd>Q</kbd> Parry (Deflect &amp; Gain Tapas)</div>
-            <div><kbd>C</kbd> Cast Divya Astra</div>
+            <div><kbd>C</kbd> Cast Astra &nbsp;|&nbsp; <kbd>G</kbd> Cycle Astra</div>
             <div><kbd>Tab</kbd> / <kbd>R</kbd> Astra Wheel</div>
             <div><kbd>Middle Click</kbd> / <kbd>L</kbd> Lock-On Target</div>
             <div><kbd>1</kbd>–<kbd>5</kbd> Switch Melee / Dhanush</div>
             <div><kbd>H</kbd> Quick-Heal Soma Herb</div>
-            <div><kbd>Z</kbd> / <kbd>X</kbd> or <kbd>Alt</kbd>+Mouse Orbit Camera</div>
+            <div><kbd>Mouse</kbd> (Click View) / <kbd>Right-Drag</kbd> / <kbd>Z X</kbd> Look</div>
             <div><kbd>V</kbd> Shoulder / Tactical Camera</div>
             <div><kbd>E</kbd> Interact / Meditate at Shrine</div>
             <div><kbd>M</kbd> World Map &nbsp;|&nbsp; <kbd>I</kbd> / <kbd>J</kbd> Journal</div>
-            <div><kbd>P</kbd> / <kbd>Esc</kbd> Pause &nbsp;|&nbsp; <kbd>F11</kbd> Fullscreen</div>
+            <div><kbd>P</kbd> / <kbd>Esc</kbd> Pause &nbsp;|&nbsp; <kbd>Gamepad</kbd> Ready</div>
           </div>
         </div>
       </div>
@@ -148,6 +148,21 @@
 
       <div id="toast-container" class="toast-container"></div>
       <div id="floating-damage-layer" class="floating-damage-layer"></div>
+      <div id="boss-intro-banner" class="boss-intro-banner hidden">
+        <div class="letterbox-bar top"></div>
+        <div class="boss-intro-card">
+          <div id="boss-intro-sub" class="boss-intro-sub">ASTRAL GUARDIAN AWAKENS</div>
+          <div id="boss-intro-title" class="boss-intro-title">MAHASURA</div>
+        </div>
+        <div class="letterbox-bar bottom"></div>
+      </div>
+      <div id="crosshair" class="crosshair hidden">
+        <span class="ch-dot"></span>
+        <span class="ch-tick ch-t"></span>
+        <span class="ch-tick ch-r"></span>
+        <span class="ch-tick ch-b"></span>
+        <span class="ch-tick ch-l"></span>
+      </div>
     </div>
 
     <!-- Astra Wheel Overlay -->
@@ -186,8 +201,12 @@
           <button id="btn-meditate" class="btn-primary">Meditate (Full Heal &amp; Save)</button>
           <button id="btn-upgrade-weapon" class="btn-secondary">Forge Upgrade (2 Soma + 2 Ratna)</button>
         </div>
+        <h3>Sadhana Mastery (Spend Ratna)</h3>
+        <div id="shrine-sadhana-list" class="travel-list"></div>
         <h3>Fast Travel to Discovered Shrines</h3>
         <div id="shrine-travel-list" class="travel-list"></div>
+        <h3>Guardian Rematches</h3>
+        <div id="shrine-rematch-list" class="travel-list"></div>
         <button id="btn-close-shrine" class="btn-ghost">Return to Realm [Esc]</button>
       </div>
     </div>
@@ -241,7 +260,11 @@
           <button id="btn-pause-save" class="btn-secondary">Save Chronicle</button>
           <button id="btn-pause-fullscreen" class="btn-secondary">Toggle Fullscreen [F11]</button>
           <div class="settings-panel">
-            <h3>Graphics &amp; Audio Settings</h3>
+            <h3>Controls, Graphics &amp; Audio</h3>
+            <label class="setting-row">
+              <span>Mouse Sensitivity (<strong id="setting-sensitivity-val">1.0x</strong>)</span>
+              <input id="setting-sensitivity" type="range" min="20" max="250" value="100" />
+            </label>
             <label class="setting-row">
               <span>Master Volume</span>
               <input id="setting-volume" type="range" min="0" max="100" value="36" />
@@ -252,7 +275,7 @@
             </label>
             <label class="setting-row">
               <span>Contact Shadows (GTAO)</span>
-              <input id="setting-gtao" type="checkbox" checked />
+              <input id="setting-gtao" type="checkbox" />
             </label>
             <label class="setting-row">
               <span>Over-the-Shoulder Camera</span>
@@ -265,11 +288,21 @@
             <label class="setting-row">
               <span>Render Quality</span>
               <select id="setting-dpr">
-                <option value="2">High (Native 2x)</option>
+                <option value="1" selected>Performance (1x / 60 FPS)</option>
                 <option value="1.5">Balanced (1.5x)</option>
-                <option value="1">Performance (1x)</option>
+                <option value="2">Ultra (Native 2x)</option>
               </select>
             </label>
+            <div class="save-slots-row">
+              <select id="setting-save-slot">
+                <option value="1">Slot 1 (Auto-Save)</option>
+                <option value="2">Slot 2 (Manual)</option>
+                <option value="3">Slot 3 (Manual)</option>
+              </select>
+              <button id="btn-slot-load" class="btn-small" type="button">Load</button>
+              <button id="btn-slot-export" class="btn-small" type="button">Export</button>
+              <button id="btn-slot-import" class="btn-small" type="button">Import</button>
+            </div>
           </div>
           <button id="btn-pause-exit" class="btn-ghost">Exit to Desktop</button>
         </div>

@@ -4,6 +4,8 @@ export class ShrineUI {
     this.subtitleEl = document.getElementById('shrine-subtitle');
     this.blessingEl = document.getElementById('shrine-blessing');
     this.travelListEl = document.getElementById('shrine-travel-list');
+    this.rematchListEl = document.getElementById('shrine-rematch-list');
+    this.sadhanaListEl = document.getElementById('shrine-sadhana-list');
     this.btnMeditate = document.getElementById('btn-meditate');
     this.btnUpgrade = document.getElementById('btn-upgrade-weapon');
     this.btnClose = document.getElementById('btn-close-shrine');
@@ -20,7 +22,7 @@ export class ShrineUI {
     this.btnClose.addEventListener('click', () => this.close());
   }
 
-  open(shrine, player, shrines) {
+  open(shrine, player, shrines, bosses = []) {
     this.isOpen = true;
     this.subtitleEl.textContent = `${shrine.name} — Rest, upgrade your arsenal, or fast-travel.`;
 
@@ -55,6 +57,50 @@ export class ShrineUI {
       }
       this.travelListEl.appendChild(btn);
     });
+
+    if (this.sadhanaListEl) {
+      this.sadhanaListEl.innerHTML = '';
+      const perks = [
+        { id: 'pranaSurge', name: 'Prana Surge (+30 HP & +25 Tapas)', cost: 2 },
+        { id: 'vajraTempo', name: 'Vajra Tempo (+18% Attack Speed)', cost: 3 },
+        { id: 'rudraRiposte', name: 'Rudra Riposte (Wider Parry + Shockwave)', cost: 3 },
+        { id: 'astraMastery', name: 'Astra Mastery (-25% Cost, +18% Power)', cost: 4 },
+      ];
+      perks.forEach((p) => {
+        const owned = Boolean(player.sadhanaPerks?.[p.id]);
+        const btn = document.createElement('button');
+        btn.className = 'travel-btn';
+        btn.innerHTML = `<span>✨ ${p.name}</span><span>${owned ? 'Awakened ✓' : `Awaken (${p.cost} 💎)`}</span>`;
+        btn.disabled = owned;
+        if (!owned) {
+          btn.addEventListener('click', () => {
+            if (this.callbacks.onUnlockSadhana) {
+              this.callbacks.onUnlockSadhana(p);
+            }
+          });
+        }
+        this.sadhanaListEl.appendChild(btn);
+      });
+    }
+
+    if (this.rematchListEl) {
+      this.rematchListEl.innerHTML = '';
+      const defeated = bosses.filter((b) => !b.alive);
+      if (defeated.length === 0) {
+        this.rematchListEl.innerHTML = '<div class="muted-note">Defeat regional Guardians to unlock Boss Rematches.</div>';
+      } else {
+        defeated.forEach((b) => {
+          const btn = document.createElement('button');
+          btn.className = 'travel-btn';
+          btn.innerHTML = `<span>⚔️ Rematch: ${b.name}</span><span>Challenge →</span>`;
+          btn.addEventListener('click', () => {
+            this.close();
+            if (this.callbacks.onBossRematch) this.callbacks.onBossRematch(b);
+          });
+          this.rematchListEl.appendChild(btn);
+        });
+      }
+    }
 
     this.overlay.classList.remove('hidden');
   }

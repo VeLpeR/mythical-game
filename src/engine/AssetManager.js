@@ -163,6 +163,7 @@ export class AssetManager {
     }
 
     const meta = this.manifestMetadata[url] || {};
+    const rotateX = opts.rotateX ?? meta.rotateX ?? 0;
     const rotateY = opts.rotateY ?? meta.rotateY ?? 0;
     const targetHeight = opts.targetHeight ?? meta.targetHeight ?? null;
 
@@ -170,6 +171,7 @@ export class AssetManager {
     const wrapper = new THREE.Group();
     wrapper.add(cloned);
 
+    if (rotateX) cloned.rotation.x = rotateX;
     if (rotateY) cloned.rotation.y = rotateY;
     cloned.updateMatrixWorld(true);
 
@@ -202,6 +204,38 @@ export class AssetManager {
     };
   }
 
+  mergeAnimationClips(nativeClips = []) {
+    const merged = [...nativeClips];
+    const existingNames = new Set(merged.map((c) => c.name));
+    Object.values(this.sharedClips || {}).forEach((clip) => {
+      if (clip && !existingNames.has(clip.name)) {
+        merged.push(clip);
+      }
+    });
+    return merged;
+  }
+
+  cloneInstanceMaterials(root) {
+    const mats = [];
+    if (!root) return mats;
+    root.traverse((obj) => {
+      if (obj.isMesh && obj.material) {
+        if (Array.isArray(obj.material)) {
+          obj.material = obj.material.map((m) => {
+            const c = m.clone();
+            mats.push(c);
+            return c;
+          });
+        } else {
+          const c = obj.material.clone();
+          obj.material = c;
+          mats.push(c);
+        }
+      }
+    });
+    return mats;
+  }
+
   async loadModelBySlug(folder, slug, opts = {}) {
     const manifest = await this._ensureManifest();
     for (const ext of ['glb', 'gltf']) {
@@ -227,8 +261,53 @@ export class AssetManager {
   }
 
   async loadWeaponGLB(weaponId) {
-    const loaded = await this.loadModelBySlug('weapons', weaponId, { targetHeight: 1.25 });
-    return loaded ? loaded.scene : null;
+    const loaded = await this.loadModelBySlug('weapons', weaponId, { targetHeight: 1.25, ground: true });
+    if (!loaded) return null;
+    // Shift handle/grip to hand pivot (y = 0) instead of blade tip or pommel base
+    loaded.scene.children.forEach((c) => {
+      c.position.y -= 0.18;
+    });
+    return loaded.scene;
+  }
+
+  async loadInstancedTemplates(slug, opts = {}) {
+    const loaded = await this.loadModelBySlug('structures', slug, opts);
+    if (!loaded) return null;
+    loaded.scene.updateMatrixWorld(true);
+    const out = [];
+    loaded.scene.traverse((obj) => {
+      if (obj.isMesh && obj.geometry) {
+        const geom = obj.geometry.clone();
+        geom.applyMatrix4(obj.matrixWorld);
+        out.push({ geometry: geom, material: obj.material });
+      }
+    });
+    return out.length ? out : null;
+  }
+
+  createContactShadow(radius = 0.85) {
+    if (!this._contactShadowMat) {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      const ctx = c.getContext('2d');
+      const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(0, 0, 0, 0.52)');
+      grad.addColorStop(0.65, 'rgba(0, 0, 0, 0.22)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+      const tex = new THREE.CanvasTexture(c);
+      this._contactShadowMat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        depthWrite: false,
+      });
+    }
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(radius * 2, radius * 2), this._contactShadowMat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.y = 0.03;
+    return m;
   }
 
   mapAnimationClips(clips) {
@@ -303,32 +382,32 @@ export class AssetManager {
 
     const armL = new THREE.Bone();
     armL.name = 'Arm_L';
-    armL.position.set(-0.4, 0.24, 0);
+    armL.position.set(0.4, 0.24, 0);
     chest.add(armL);
 
     const handL = new THREE.Bone();
     handL.name = 'Hand_L';
-    handL.position.set(0, -0.48, 0.14);
+    handL.position.set(0, -0.44, 0.04);
     armL.add(handL);
 
     const armR = new THREE.Bone();
     armR.name = 'Arm_R';
-    armR.position.set(0.4, 0.24, 0);
+    armR.position.set(-0.4, 0.24, 0);
     chest.add(armR);
 
     const handR = new THREE.Bone();
     handR.name = 'Hand_R';
-    handR.position.set(0, -0.48, 0.14);
+    handR.position.set(0, -0.44, 0.04);
     armR.add(handR);
 
     const legL = new THREE.Bone();
     legL.name = 'Leg_L';
-    legL.position.set(-0.18, -0.06, 0);
+    legL.position.set(0.18, -0.06, 0);
     hips.add(legL);
 
     const legR = new THREE.Bone();
     legR.name = 'Leg_R';
-    legR.position.set(0.18, -0.06, 0);
+    legR.position.set(-0.18, -0.06, 0);
     hips.add(legR);
 
     root.add(hips);
@@ -346,15 +425,20 @@ export class AssetManager {
     hips.add(pelvisMesh);
 
     const dhotiGroup = new THREE.Group();
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const pleat = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.44, 0.08), bodyMat);
-      pleat.position.set(Math.sin(a) * 0.26, -0.18, Math.cos(a) * 0.24);
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const pleat = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.46, 6), bodyMat);
+      pleat.scale.set(1.0, 1.0, 0.42);
+      pleat.position.set(Math.sin(a) * 0.24, -0.2, Math.cos(a) * 0.22);
       pleat.rotation.y = a;
-      pleat.rotation.x = -0.14;
+      pleat.rotation.x = -0.15;
       pleat.castShadow = true;
       dhotiGroup.add(pleat);
     }
+    const dhotiHem = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.025, 6, 16), trimMat);
+    dhotiHem.rotation.x = Math.PI / 2;
+    dhotiHem.position.y = -0.4;
+    dhotiGroup.add(dhotiHem);
     hips.add(dhotiGroup);
 
     // Tapered Muscular Torso
@@ -404,28 +488,50 @@ export class AssetManager {
         const pauldron = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.34, 5), this.materials.obsidian);
         pauldron.position.set(side * 0.06, 0.06, 0);
         pauldron.rotation.z = -side * 0.55;
-        (side < 0 ? armL : armR).add(pauldron);
+        (side < 0 ? armR : armL).add(pauldron);
       });
     } else {
-      // Warrior-Sage Topknot + Glowing Forehead Tilak + Brass Pauldrons + Bracers
-      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.235, 10, 10, 0, Math.PI * 2, 0, Math.PI * 0.52), new THREE.MeshStandardMaterial({ color: '#1c1917' }));
+      // Warrior-Sage Topknot (Shikha) + Mukuta Diadem + Glowing Forehead Tilak + Kundala Earrings + Brass Pauldrons
+      const darkHairMat = new THREE.MeshStandardMaterial({ color: '#1c1917', roughness: 0.72 });
+      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.238, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), darkHairMat);
       hair.position.y = 0.15;
-      const bun = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), new THREE.MeshStandardMaterial({ color: '#1c1917' }));
-      bun.position.set(0, 0.39, -0.05);
-      const tilak = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.085, 0.03), new THREE.MeshBasicMaterial({ color: '#fbbf24' }));
-      tilak.position.set(0, 0.19, 0.225);
-      head.add(hair, bun, tilak);
+      const bun = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), darkHairMat);
+      bun.position.set(0, 0.4, -0.05);
+      const mukutaBand = new THREE.Mesh(new THREE.TorusGeometry(0.228, 0.024, 6, 16), trimMat);
+      mukutaBand.rotation.x = Math.PI / 2;
+      mukutaBand.position.y = 0.25;
+      const tilak = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.095, 0.025), new THREE.MeshBasicMaterial({ color: '#fbbf24' }));
+      tilak.position.set(0, 0.185, 0.226);
+      const eyeMat = new THREE.MeshBasicMaterial({ color: '#1e293b' });
+      const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), eyeMat);
+      eyeL.position.set(-0.075, 0.145, 0.215);
+      const eyeR = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), eyeMat);
+      eyeR.position.set(0.075, 0.145, 0.215);
+      head.add(hair, bun, mukutaBand, tilak, eyeL, eyeR);
 
       if (isWarrior) {
+        const mukutaCrest = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.2, 6), trimMat);
+        mukutaCrest.position.set(0, 0.34, 0.15);
+        mukutaCrest.rotation.x = 0.22;
+        const kanthi = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.032, 6, 14), trimMat);
+        kanthi.rotation.x = Math.PI / 2 + 0.25;
+        kanthi.position.set(0, 0.33, 0.04);
+        head.add(mukutaCrest);
+        chest.add(kanthi);
+
         [-1, 1].forEach((side) => {
-          const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.6), brassMat);
+          const kundala = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.012, 5, 10), trimMat);
+          kundala.position.set(side * 0.225, 0.08, 0.02);
+          head.add(kundala);
+
+          const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.165, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6), brassMat);
           pauldron.position.set(side * 0.04, 0.04, 0);
           pauldron.rotation.z = -side * 0.35;
-          (side < 0 ? armL : armR).add(pauldron);
+          (side < 0 ? armR : armL).add(pauldron);
 
-          const bracer = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.09, 0.18, 8), brassMat);
+          const bracer = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.09, 0.18, 10), brassMat);
           bracer.position.y = -0.36;
-          (side < 0 ? armL : armR).add(bracer);
+          (side < 0 ? armR : armL).add(bracer);
         });
       }
     }
@@ -674,30 +780,56 @@ export class AssetManager {
         makeTrack('Hips', 'quaternion', [0, 0.15, 0.3], [...q(0.6, 0, 0), ...q(Math.PI, 0, 0), ...q(Math.PI * 2, 0, 0)]),
         makeTrack('Spine', 'quaternion', [0, 0.15, 0.3], [...q(0.5, 0, 0), ...q(0.65, 0, 0), ...q(0, 0, 0)]),
       ]),
-      LightAttack_1: new THREE.AnimationClip('LightAttack_1', 0.3, [
-        makeTrack('Arm_R', 'quaternion', [0, 0.12, 0.3], [...q(-1.6, 0.4, -0.6), ...q(-0.2, -0.8, -0.2), ...q(0, 0, -0.12)]),
-        makeTrack('Chest', 'quaternion', [0, 0.14, 0.3], [...q(0, -0.4, 0), ...q(0.15, 0.55, 0), ...q(0, 0, 0)]),
+      LightAttack_1: new THREE.AnimationClip('LightAttack_1', 0.32, [
+        makeTrack('Arm_R', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-1.7, 0.55, -0.75), ...q(-0.15, -1.05, -0.35), ...q(0.15, -1.1, -0.25), ...q(0, 0, -0.12)]),
+        makeTrack('Arm_L', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.4, 0.3, 0.25), ...q(0.45, -0.35, 0.35), ...q(0.35, -0.25, 0.25), ...q(0, 0, 0.12)]),
+        makeTrack('Chest', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.1, -0.55, 0), ...q(0.22, 0.65, -0.1), ...q(0.18, 0.55, 0), ...q(0, 0, 0)]),
+        makeTrack('Leg_L', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(0.2, 0, 0), ...q(-0.5, 0, 0), ...q(-0.4, 0, 0), ...q(0, 0, 0)]),
+        makeTrack('Leg_R', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.15, 0, 0), ...q(0.45, 0, 0), ...q(0.35, 0, 0), ...q(0, 0, 0)]),
+        // Mixamo/Polyfork GLB compatible tracks
+        makeTrack('RightArm', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.55, 0.4, 0.25), ...q(-0.95, -0.95, 0.85), ...q(-0.75, -0.85, 0.95), ...q(0.12, 0, 1.15)]),
+        makeTrack('RightForeArm', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(0, 0, -0.65), ...q(0, 0, -0.25), ...q(0, 0, -0.3), ...q(0, 0, -0.2)]),
+        makeTrack('LeftArm', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(0.15, 0.2, -1.1), ...q(0.35, -0.45, -0.95), ...q(0.25, -0.3, -1.05), ...q(0.1, 0, -1.15)]),
+        makeTrack('Spine2', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.08, -0.52, 0), ...q(0.22, 0.68, 0), ...q(0.16, 0.52, 0), ...q(0, 0, 0)]),
       ]),
-      LightAttack_2: new THREE.AnimationClip('LightAttack_2', 0.3, [
-        makeTrack('Arm_R', 'quaternion', [0, 0.12, 0.3], [...q(-1.1, -0.7, 0.3), ...q(-0.5, 0.8, -0.5), ...q(0, 0, -0.12)]),
-        makeTrack('Chest', 'quaternion', [0, 0.14, 0.3], [...q(0, 0.45, 0), ...q(0.15, -0.5, 0), ...q(0, 0, 0)]),
+      LightAttack_2: new THREE.AnimationClip('LightAttack_2', 0.32, [
+        makeTrack('Arm_R', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.95, -0.95, 0.4), ...q(-0.55, 1.05, -0.6), ...q(-0.3, 1.15, -0.5), ...q(0, 0, -0.12)]),
+        makeTrack('Arm_L', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.9, 0.6, -0.35), ...q(-0.3, -0.8, 0.4), ...q(-0.15, -0.7, 0.35), ...q(0, 0, 0.12)]),
+        makeTrack('Chest', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(0.05, 0.6, 0), ...q(0.2, -0.68, 0.1), ...q(0.15, -0.55, 0), ...q(0, 0, 0)]),
+        makeTrack('Leg_R', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(0.2, 0, 0), ...q(-0.48, 0, 0), ...q(-0.35, 0, 0), ...q(0, 0, 0)]),
+        makeTrack('RightArm', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.45, -0.85, 0.9), ...q(-0.85, 0.75, 0.35), ...q(-0.65, 0.85, 0.45), ...q(0.12, 0, 1.15)]),
+        makeTrack('LeftArm', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(-0.45, 0.4, -0.9), ...q(-0.65, -0.65, -0.65), ...q(-0.4, -0.5, -0.85), ...q(0.1, 0, -1.15)]),
+        makeTrack('Spine2', 'quaternion', [0, 0.08, 0.16, 0.32], [...q(0.05, 0.55, 0), ...q(0.2, -0.65, 0), ...q(0.14, -0.48, 0), ...q(0, 0, 0)]),
       ]),
-      LightAttack_3: new THREE.AnimationClip('LightAttack_3', 0.34, [
-        makeTrack('Arm_R', 'quaternion', [0, 0.16, 0.34], [...q(-2.4, 0, 0), ...q(0.35, 0, -0.2), ...q(0, 0, -0.12)]),
-        makeTrack('Spine', 'quaternion', [0, 0.16, 0.34], [...q(-0.2, 0, 0), ...q(0.35, 0, 0), ...q(0, 0, 0)]),
+      LightAttack_3: new THREE.AnimationClip('LightAttack_3', 0.38, [
+        makeTrack('Hips', 'quaternion', [0, 0.09, 0.21, 0.38], [...q(0, -0.5, 0), ...q(0.12, 1.3, 0), ...q(0.08, 0.5, 0), ...q(0, 0, 0)]),
+        makeTrack('Arm_R', 'quaternion', [0, 0.09, 0.21, 0.38], [...q(-2.2, 0.4, -0.5), ...q(-0.3, -1.25, -0.45), ...q(0.2, -0.6, -0.25), ...q(0, 0, -0.12)]),
+        makeTrack('Arm_L', 'quaternion', [0, 0.09, 0.21, 0.38], [...q(-1.1, 0.3, 0.5), ...q(-0.4, -0.7, 0.6), ...q(0.2, 0, 0.2), ...q(0, 0, 0.12)]),
+        makeTrack('Spine', 'quaternion', [0, 0.09, 0.21, 0.38], [...q(-0.22, 0, 0), ...q(0.38, 0, 0), ...q(0.24, 0, 0), ...q(0, 0, 0)]),
+        makeTrack('RightArm', 'quaternion', [0, 0.09, 0.21, 0.38], [...q(-1.1, 0.35, -0.2), ...q(-0.6, -1.1, 0.85), ...q(-0.25, -0.5, 1.05), ...q(0.12, 0, 1.15)]),
+        makeTrack('Spine2', 'quaternion', [0, 0.09, 0.21, 0.38], [...q(-0.18, -0.4, 0), ...q(0.28, 0.75, 0), ...q(0.18, 0.35, 0), ...q(0, 0, 0)]),
       ]),
-      HeavySlam: new THREE.AnimationClip('HeavySlam', 0.48, [
-        makeTrack('Arm_R', 'quaternion', [0, 0.22, 0.48], [...q(-2.7, 0, -0.2), ...q(0.6, 0, 0), ...q(0, 0, -0.12)]),
-        makeTrack('Arm_L', 'quaternion', [0, 0.22, 0.48], [...q(-2.2, 0, 0.2), ...q(0.4, 0, 0.12), ...q(0, 0, 0.12)]),
-        makeTrack('Spine', 'quaternion', [0, 0.22, 0.48], [...q(-0.25, 0, 0), ...q(0.48, 0, 0), ...q(0, 0, 0)]),
+      HeavySlam: new THREE.AnimationClip('HeavySlam', 0.52, [
+        makeTrack('Arm_R', 'quaternion', [0, 0.16, 0.28, 0.52], [...q(-2.85, 0, -0.22), ...q(0.72, 0, -0.1), ...q(0.55, 0, -0.1), ...q(0, 0, -0.12)]),
+        makeTrack('Arm_L', 'quaternion', [0, 0.16, 0.28, 0.52], [...q(-2.45, 0, 0.22), ...q(0.52, 0, 0.14), ...q(0.38, 0, 0.14), ...q(0, 0, 0.12)]),
+        makeTrack('Spine', 'quaternion', [0, 0.16, 0.28, 0.52], [...q(-0.35, 0, 0), ...q(0.56, 0, 0), ...q(0.42, 0, 0), ...q(0, 0, 0)]),
+        makeTrack('Leg_L', 'quaternion', [0, 0.16, 0.28, 0.52], [...q(0.15, 0, 0), ...q(-0.58, 0, 0), ...q(-0.45, 0, 0), ...q(0, 0, 0)]),
+        makeTrack('Leg_R', 'quaternion', [0, 0.16, 0.28, 0.52], [...q(-0.15, 0, 0), ...q(0.52, 0, 0), ...q(0.4, 0, 0), ...q(0, 0, 0)]),
+        makeTrack('RightArm', 'quaternion', [0, 0.16, 0.28, 0.52], [...q(-1.6, 0.15, -0.65), ...q(-1.15, -0.5, 0.95), ...q(-0.85, -0.4, 1.05), ...q(0.12, 0, 1.15)]),
+        makeTrack('LeftArm', 'quaternion', [0, 0.16, 0.28, 0.52], [...q(-1.55, -0.15, 0.65), ...q(-1.0, 0.4, -0.9), ...q(-0.7, 0.3, -1.0), ...q(0.1, 0, -1.15)]),
+        makeTrack('Spine2', 'quaternion', [0, 0.16, 0.28, 0.52], [...q(-0.28, 0, 0), ...q(0.42, 0, 0), ...q(0.28, 0, 0), ...q(0, 0, 0)]),
       ]),
       ParryStance: new THREE.AnimationClip('ParryStance', 0.34, [
         makeTrack('Arm_R', 'quaternion', [0, 0.17, 0.34], [...q(-1.25, 0.7, 0.3), ...q(-1.25, 0.7, 0.3), ...q(0, 0, -0.12)]),
         makeTrack('Arm_L', 'quaternion', [0, 0.17, 0.34], [...q(-1.05, -0.5, -0.2), ...q(-1.05, -0.5, -0.2), ...q(0, 0, 0.12)]),
+        makeTrack('RightArm', 'quaternion', [0, 0.17, 0.34], [...q(-0.9, 0.65, 0.45), ...q(-0.9, 0.65, 0.45), ...q(0.12, 0, 1.15)]),
+        makeTrack('LeftArm', 'quaternion', [0, 0.17, 0.34], [...q(-0.85, -0.55, -0.45), ...q(-0.85, -0.55, -0.45), ...q(0.1, 0, -1.15)]),
       ]),
       CastAstra: new THREE.AnimationClip('CastAstra', 0.45, [
         makeTrack('Arm_R', 'quaternion', [0, 0.2, 0.45], [...q(-2.4, 0, -0.4), ...q(-1.4, 0, 0), ...q(0, 0, -0.12)]),
         makeTrack('Arm_L', 'quaternion', [0, 0.2, 0.45], [...q(-2.4, 0, 0.4), ...q(-1.4, 0, 0), ...q(0, 0, 0.12)]),
+        makeTrack('RightArm', 'quaternion', [0, 0.2, 0.45], [...q(-1.25, 0, -0.35), ...q(-1.05, 0, 0.2), ...q(0.12, 0, 1.15)]),
+        makeTrack('LeftArm', 'quaternion', [0, 0.2, 0.45], [...q(-1.25, 0, 0.35), ...q(-1.05, 0, -0.2), ...q(0.1, 0, -1.15)]),
       ]),
       HitReact: new THREE.AnimationClip('HitReact', 0.25, [
         makeTrack('Spine', 'quaternion', [0, 0.1, 0.25], [...q(0, 0, 0), ...q(-0.35, 0, 0), ...q(0, 0, 0)]),
@@ -706,6 +838,22 @@ export class AssetManager {
         makeTrack('Hips', 'quaternion', [0, 0.55], [...q(0, 0, 0), ...q(-1.45, 0, 0.2)]),
       ]),
     };
+  }
+
+  _createKalashaMesh(scale = 1.0) {
+    const pts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.42, 0.0),
+      new THREE.Vector2(0.48, 0.18),
+      new THREE.Vector2(0.26, 0.34),
+      new THREE.Vector2(0.36, 0.54),
+      new THREE.Vector2(0.16, 0.72),
+      new THREE.Vector2(0.02, 1.15),
+    ];
+    const m = new THREE.Mesh(new THREE.LatheGeometry(pts, 12), this.materials.gold);
+    m.scale.setScalar(scale);
+    m.castShadow = true;
+    return m;
   }
 
   // ==================== MODULAR 3D ARCHITECTURAL STRUCTURES ====================
@@ -822,9 +970,16 @@ export class AssetManager {
     g.add(beam1, beam2, arch, emblem);
 
     [-3.2, 0, 3.2].forEach((kx) => {
-      const kalash = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.95, 8), this.materials.gold);
-      kalash.position.set(kx, 8.7, 0);
+      const kalash = this._createKalashaMesh(0.85);
+      kalash.position.set(kx, 8.22, 0);
       g.add(kalash);
+    });
+
+    // Hanging Brass Temple Bells (Ghanta) under Torana Arch
+    [-1.8, 1.8].forEach((bx) => {
+      const bell = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.42, 8), this.materials.gold);
+      bell.position.set(bx, 6.22, 0);
+      g.add(bell);
     });
 
     this.loadStructureGLB(isCitadel ? 'citadel_gate' : 'torana_gate', g, { targetHeight: 9.2 });
@@ -860,8 +1015,8 @@ export class AssetManager {
     canopy.rotation.y = Math.PI / 4;
     canopy.position.y = 4.45;
     canopy.castShadow = true;
-    const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), this.materials.gold);
-    finial.position.y = 5.25;
+    const finial = this._createKalashaMesh(0.75);
+    finial.position.y = 5.05;
     g.add(canopy, finial);
 
     // Brass Fire Altar (Agni-Kund)
@@ -882,10 +1037,13 @@ export class AssetManager {
     flame.userData.keepOnGLB = true;
     g.add(flame);
 
-    const light = new THREE.PointLight('#ff8c24', discovered ? 2.8 : 0, 16);
-    light.position.y = 2.4;
-    light.userData.keepOnGLB = true;
-    g.add(light);
+    const light = {
+      isVirtualLight: true,
+      color: new THREE.Color('#ff8c24'),
+      intensity: discovered ? 2.8 : 0,
+      distance: 16,
+      position: new THREE.Vector3(x, y + 2.4, z),
+    };
 
     this.loadStructureGLB('agni_shrine', g, { targetHeight: 5.2 });
     return { group: g, flame, light };
@@ -920,11 +1078,14 @@ export class AssetManager {
       g.add(trim);
     }
 
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.0, 1.4, 8), this.materials.gold);
-    crown.position.y = 9.5;
-    const kalash = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.9, 8), this.materials.gold);
-    kalash.position.y = 10.6;
-    g.add(crown, kalash);
+    const amalaka = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.26, 8, 16), mat);
+    amalaka.rotation.x = Math.PI / 2;
+    amalaka.position.y = 9.2;
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 1.05, 1.1, 10), this.materials.gold);
+    crown.position.y = 9.65;
+    const kalash = this._createKalashaMesh(1.15);
+    kalash.position.y = 10.15;
+    g.add(amalaka, crown, kalash);
 
     this.loadStructureGLB(obsidian ? 'obsidian_gopuram' : 'temple_gopuram', g, { targetHeight: 11.0 });
     return g;

@@ -47,6 +47,10 @@ export class NPC {
     this.halo.position.y = 2.45;
     this.group.add(this.halo);
 
+    if (assets) {
+      this.group.add(assets.createContactShadow(0.75));
+    }
+
     scene.add(this.group);
     physics.addCircleCollider(config.x, config.z, 0.65);
     this._tryLoadCustomGLB();
@@ -59,7 +63,7 @@ export class NPC {
     if (this.rigRoot) this.group.remove(this.rigRoot);
     this.rigRoot = loaded.scene;
     this.group.add(this.rigRoot);
-    const clips = loaded.animations && loaded.animations.length ? loaded.animations : this.assets.sharedClips;
+    const clips = this.assets.mergeAnimationClips(loaded.animations || []);
     this.animSM = new AnimationStateMachine(this.rigRoot, clips);
   }
 

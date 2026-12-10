@@ -84,6 +84,12 @@ export class Player {
     this.ratna = 2;
     this.meteoriteOre = 0;
     this.hasKavacha = false;
+    this.sadhanaPerks = {
+      pranaSurge: false,
+      vajraTempo: false,
+      rudraRiposte: false,
+      astraMastery: false,
+    };
 
     // Arsenal
     this.unlockedWeapons = ['khadga', 'gada', 'dhanush'];
@@ -111,6 +117,8 @@ export class Player {
     this.combatDrawTimer = 0;
     this.weaponHolstered = true;
     this.astraHaloTimer = 0;
+    this._footstepTimer = 0;
+    this._trailHistory = [];
 
     this.animSM = null;
     this.sockets = null;
@@ -202,6 +210,32 @@ export class Player {
     this.chakraHalo.visible = false;
     g.add(this.chakraHalo);
 
+    if (this.assets) {
+      g.add(this.assets.createContactShadow(0.85));
+    }
+
+    // Dynamic Blade-Tip World-Space Ribbon Mesh
+    const segs = 9;
+    const ribbonGeo = new THREE.BufferGeometry();
+    ribbonGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(segs * 2 * 3), 3));
+    const indices = [];
+    for (let i = 0; i < segs - 1; i++) {
+      const a = i * 2;
+      indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+    ribbonGeo.setIndex(indices);
+    this._ribbonMat = new THREE.MeshBasicMaterial({
+      color: '#fde047',
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this._ribbonMesh = new THREE.Mesh(ribbonGeo, this._ribbonMat);
+    this._ribbonMesh.frustumCulled = false;
+    this._ribbonMesh.visible = false;
+    this.scene.add(this._ribbonMesh);
+
     this._attachWeaponToSocket('Spine_Back');
     return g;
   }
@@ -213,13 +247,14 @@ export class Player {
 
     if (this.rigRoot) this.group.remove(this.rigRoot);
     this.rigRoot = loaded.scene;
+    this._glbMaterials = this.assets.cloneInstanceMaterials(this.rigRoot);
     this.group.add(this.rigRoot);
 
     const findBone = (name) => this.rigRoot.getObjectByName(name) || null;
     this.sockets = {
-      Hand_R: findBone('Hand_R') || findBone('mixamorigRightHand') || findBone('RightHand') || this.rigRoot,
-      Hand_L: findBone('Hand_L') || findBone('mixamorigLeftHand') || findBone('LeftHand') || this.rigRoot,
-      Spine_Back: findBone('Spine_Back') || findBone('Spine') || findBone('mixamorigSpine2') || this.rigRoot,
+      Hand_R: findBone('attach-righthand') || findBone('Hand_R') || findBone('mixamorigRightHand') || findBone('RightHand') || this.rigRoot,
+      Hand_L: findBone('attach-lefthand') || findBone('Hand_L') || findBone('mixamorigLeftHand') || findBone('LeftHand') || this.rigRoot,
+      Spine_Back: findBone('Spine_Back') || findBone('Spine2') || findBone('Spine') || findBone('mixamorigSpine2') || this.rigRoot,
       Chest: findBone('Chest') || findBone('Spine2') || findBone('mixamorigSpine2') || this.rigRoot,
     };
 
@@ -231,8 +266,9 @@ export class Player {
       this.weaponPivotL.rotation.set(Math.PI * 0.45, 0, 0);
     }
 
-    const clips = loaded.animations && loaded.animations.length ? loaded.animations : this.assets.sharedClips;
+    const clips = this.assets.mergeAnimationClips(loaded.animations || []);
     this.animSM = new AnimationStateMachine(this.rigRoot, clips);
+    this.capeMesh = null; // Custom GLB carries its own garments
     this._attachWeaponToSocket(this.weaponHolstered ? 'Spine_Back' : 'Hand_R');
   }
 
@@ -247,13 +283,13 @@ export class Player {
     target.add(this.weaponPivot);
     if (socketName === 'Spine_Back') {
       this.weaponHolstered = true;
-      this.weaponPivot.position.set(0, 0.1, -0.06);
-      this.weaponPivot.rotation.set(0.15, 0, -0.55);
+      this.weaponPivot.position.set(0.06, -0.08, -0.08);
+      this.weaponPivot.rotation.set(0.12, 0, -0.48);
       this.weaponPivotL.visible = false;
     } else {
       this.weaponHolstered = false;
-      this.weaponPivot.position.set(0, 0, 0.05);
-      this.weaponPivot.rotation.set(Math.PI * 0.45, 0, 0);
+      this.weaponPivot.position.set(0, 0, 0.02);
+      this.weaponPivot.rotation.set(Math.PI * 0.46, 0, 0);
       this.weaponPivotL.visible = this.activeWeapon === 'nagastra';
     }
   }
@@ -341,25 +377,44 @@ export class Player {
 
   triggerAttackAnimation(heavy = false, comboIdx = 0) {
     this.drawWeapon();
-    this.swingDuration = heavy ? 0.36 : 0.24;
+    this.swingDuration = heavy ? 0.38 : comboIdx === 2 ? 0.32 : 0.25;
     this.swingAnimTimer = this.swingDuration;
+    this._activeSwingCombo = comboIdx;
+    this._activeSwingHeavy = heavy;
 
     if (this.activeWeapon !== 'dhanush') {
       const spec = WEAPON_CATALOG[this.activeWeapon] || WEAPON_CATALOG.khadga;
       this.swingTrail.visible = true;
-      this.swingTrail.scale.setScalar((spec.range / 3.1) * (heavy ? 1.15 : 1.0));
+      this.swingTrail.scale.setScalar((spec.range / 3.0) * (heavy ? 1.2 : 1.0));
+      if (heavy) {
+        // Vertical overhead smash arc
+        this.swingTrail.rotation.set(0, Math.PI / 2, -0.35);
+        this.swingTrail.position.set(0.15, 1.35, 0.55);
+      } else if (comboIdx % 3 === 0) {
+        // Diagonal downward-left cut
+        this.swingTrail.rotation.set(-Math.PI / 2 + 0.48, 0.38, 0);
+        this.swingTrail.position.set(0, 1.25, 0.42);
+      } else if (comboIdx % 3 === 1) {
+        // Reverse upward-right slash
+        this.swingTrail.rotation.set(-Math.PI / 2 - 0.45, -0.42, 0);
+        this.swingTrail.position.set(0, 1.18, 0.42);
+      } else {
+        // Sweeping horizontal finisher wave
+        this.swingTrail.rotation.set(-Math.PI / 2, 0, 0);
+        this.swingTrail.position.set(0, 1.2, 0.35);
+      }
       this.slashMat.uniforms.uProgress.value = 0;
       this.slashMat.uniforms.uColor.value.set(
-        this.activeWeapon === 'nagastra' ? '#34d399' : heavy ? '#fb923c' : '#fde047'
+        this.activeWeapon === 'nagastra' ? '#34d399' : heavy ? '#fb923c' : comboIdx === 2 ? '#fef08a' : '#fde047'
       );
     }
 
     if (this.animSM) {
       if (this.activeWeapon === 'dhanush') {
-        this.animSM.fadeToAction('CastAstra', 0.06, true, true);
+        this.animSM.fadeToAction('CastAstra', 0.05, true, true);
       } else {
         const clip = heavy ? 'HeavySlam' : `LightAttack_${(comboIdx % 3) + 1}`;
-        this.animSM.fadeToAction(clip, 0.06, true, true);
+        this.animSM.fadeToAction(clip, 0.05, true, true);
       }
     }
   }
@@ -407,7 +462,8 @@ export class Player {
     if (this.parryTimer > 0 || this.parryCooldown > 0 || this.stamina < 12) return false;
     this.drawWeapon();
     this.stamina -= 12;
-    this.parryTimer = 0.34;
+    const parryDur = this.sadhanaPerks?.rudraRiposte ? 0.46 : 0.34;
+    this.parryTimer = parryDur;
     this.parryCooldown = 0.65;
     this.parryRing.visible = true;
     if (this.animSM) this.animSM.fadeToAction('ParryStance', 0.05, true, true);
@@ -431,7 +487,7 @@ export class Player {
     return { hit: true, parried: false, damage: finalDmg };
   }
 
-  update(dt, input, isDawn = false, lockTarget = null, camBasis = null) {
+  update(dt, input, isDawn = false, lockTarget = null, camBasis = null, onFootstep = null) {
     this.dodgeCooldown = Math.max(0, this.dodgeCooldown - dt);
     this.iframeTimer = Math.max(0, this.iframeTimer - dt);
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
@@ -477,7 +533,7 @@ export class Player {
         }
       : rawMove;
     const isMoving = move.x !== 0 || move.z !== 0;
-    const isSprinting = isMoving && input.isDown('ShiftLeft') && this.stamina > 8 && this.dodgeTimer <= 0;
+    const isSprinting = isMoving && (input.isDown('ShiftLeft') || input.padSprint) && this.stamina > 8 && this.dodgeTimer <= 0;
 
     if (isSprinting) {
       this.stamina = Math.max(0, this.stamina - 16 * dt);
@@ -515,6 +571,14 @@ export class Player {
 
     this.physics.movePlayerKinematic(this.position, desiredDelta, this.radius);
 
+    if (onFootstep && isMoving && this.dodgeTimer <= 0) {
+      this._footstepTimer -= dt * (isSprinting ? 1.45 : 1.0);
+      if (this._footstepTimer <= 0) {
+        this._footstepTimer = 0.36;
+        onFootstep(this.position, this.position.y < 0.05);
+      }
+    }
+
     // Dynamic cape / scarf flow during sprinting & dodge rolls
     if (this.capeMesh) {
       const now = performance.now() * 0.008;
@@ -536,11 +600,42 @@ export class Player {
       this.swingAnimTimer -= dt;
       const p = 1 - Math.max(0, this.swingAnimTimer / this.swingDuration);
       this.slashMat.uniforms.uProgress.value = p;
-      this.swingTrail.rotation.z = (this.comboStep % 2 === 0 ? 1 : -1) * (-0.8 + p * 1.6);
+      const dirSign = this._activeSwingHeavy ? 1 : (this._activeSwingCombo % 2 === 0 ? 1 : -1);
+      this.swingTrail.rotation.z = dirSign * (-0.95 + p * 1.9);
       if (this.swingAnimTimer <= 0) this.swingTrail.visible = false;
+
+      if (this._ribbonMesh && this.activeWeapon !== 'dhanush') {
+        this.weaponPivot.updateWorldMatrix(true, false);
+        const hilt = new THREE.Vector3(0, 0.05, 0).applyMatrix4(this.weaponPivot.matrixWorld);
+        const tip = new THREE.Vector3(0, 1.18, 0).applyMatrix4(this.weaponPivot.matrixWorld);
+        this._trailHistory.unshift({ hilt, tip });
+        if (this._trailHistory.length > 9) this._trailHistory.pop();
+        if (this._trailHistory.length >= 2) {
+          const posAttr = this._ribbonMesh.geometry.getAttribute('position');
+          for (let i = 0; i < 9; i++) {
+            const sample = this._trailHistory[Math.min(i, this._trailHistory.length - 1)];
+            posAttr.setXYZ(i * 2, sample.hilt.x, sample.hilt.y, sample.hilt.z);
+            posAttr.setXYZ(i * 2 + 1, sample.tip.x, sample.tip.y, sample.tip.z);
+          }
+          posAttr.needsUpdate = true;
+          this._ribbonMat.color.set(this.activeWeapon === 'nagastra' ? '#34d399' : this._activeSwingHeavy ? '#fb923c' : '#fde047');
+          this._ribbonMesh.visible = true;
+        }
+      }
+    } else if (this._ribbonMesh && this._ribbonMesh.visible) {
+      this._ribbonMesh.visible = false;
+      this._trailHistory.length = 0;
     }
 
     this.bodyMat.emissive.set(this.hurtFlashTimer > 0 ? '#ef4444' : '#000000');
+    if (this._glbMaterials) {
+      for (const m of this._glbMaterials) {
+        if (m.emissive) {
+          m.emissive.set(this.hurtFlashTimer > 0 ? '#ef4444' : '#000000');
+          m.emissiveIntensity = this.hurtFlashTimer > 0 ? 0.75 : 0.0;
+        }
+      }
+    }
     this.syncTransform();
   }
 
@@ -561,6 +656,7 @@ export class Player {
       ratna: this.ratna,
       meteoriteOre: this.meteoriteOre,
       hasKavacha: this.hasKavacha,
+      sadhanaPerks: this.sadhanaPerks,
       unlockedWeapons: this.unlockedWeapons,
       activeWeapon: this.activeWeapon,
       weaponTiers: this.weaponTiers,
@@ -579,6 +675,13 @@ export class Player {
     this.ratna = data.ratna ?? 0;
     this.meteoriteOre = data.meteoriteOre ?? 0;
     this.hasKavacha = Boolean(data.hasKavacha);
+    if (data.sadhanaPerks && typeof data.sadhanaPerks === 'object') {
+      Object.assign(this.sadhanaPerks, data.sadhanaPerks);
+      if (this.sadhanaPerks.pranaSurge) {
+        this.maxHp = 150;
+        this.maxTapas = 125;
+      }
+    }
     if (Array.isArray(data.unlockedWeapons)) {
       this.unlockedWeapons = data.unlockedWeapons;
       if (!this.unlockedWeapons.includes('dhanush')) this.unlockedWeapons.push('dhanush');

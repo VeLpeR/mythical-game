@@ -337,6 +337,10 @@ export class Boss {
     this.glintMesh.visible = false;
     g.add(this.glintMesh);
 
+    if (this.assets) {
+      g.add(this.assets.createContactShadow(1.1 * s));
+    }
+
     return g;
   }
 
@@ -348,8 +352,9 @@ export class Boss {
     if (!loaded) return;
     if (this.rigRoot) this.group.remove(this.rigRoot);
     this.rigRoot = loaded.scene;
+    this._glbMaterials = this.assets.cloneInstanceMaterials(this.rigRoot);
     this.group.add(this.rigRoot);
-    const clips = loaded.animations && loaded.animations.length ? loaded.animations : this.assets.sharedClips;
+    const clips = this.assets.mergeAnimationClips(loaded.animations || []);
     this.animSM = new AnimationStateMachine(this.rigRoot, clips);
   }
 
@@ -456,12 +461,32 @@ export class Boss {
       this.hitFlashTimer -= dt;
       this.bodyMat.emissive.set('#ffffff');
       this.bodyMat.emissiveIntensity = 1.65;
+      if (this._glbMaterials) {
+        for (const m of this._glbMaterials) {
+          if (m.emissive) {
+            m.emissive.set('#ffffff');
+            m.emissiveIntensity = 0.9;
+          }
+        }
+      }
     } else {
       this.bodyMat.emissiveIntensity = 1.0;
-      if (this.state === 'staggered') this.bodyMat.emissive.set('#facc15');
-      else if (this.phase === 2) this.bodyMat.emissive.set(this.id === 'mahasura' ? '#9333ea' : '#7c2d12');
-      else if (this.phase === 3) this.bodyMat.emissive.set('#ef4444');
-      else this.bodyMat.emissive.set('#000000');
+      const phaseHex = this.state === 'staggered'
+        ? '#facc15'
+        : this.phase === 2
+        ? (this.id === 'mahasura' ? '#9333ea' : '#7c2d12')
+        : this.phase === 3
+        ? '#ef4444'
+        : '#000000';
+      this.bodyMat.emissive.set(phaseHex);
+      if (this._glbMaterials) {
+        for (const m of this._glbMaterials) {
+          if (m.emissive) {
+            m.emissive.set(phaseHex);
+            m.emissiveIntensity = phaseHex === '#000000' ? 0.0 : 0.45;
+          }
+        }
+      }
     }
 
     if (this.velocity.lengthSq() > 0.01) {
@@ -480,6 +505,26 @@ export class Boss {
     if (this.animSM) this.animSM.update(dt);
 
     this.physics.resolveMovement(this.position, this.radius);
+    this.syncTransform();
+  }
+
+  resetForRematch() {
+    this.hp = this.maxHp;
+    this.armor = this.maxArmor;
+    this.phase = 1;
+    this.alive = true;
+    this.activeEncounter = false;
+    this.stateTimer = 0;
+    this.hitFlashTimer = 0;
+    this.burnTimer = 0;
+    this.poisonTimer = 0;
+    this.position.copy(this.home);
+    for (const p of this.projectiles) {
+      this.scene.remove(p.mesh);
+    }
+    this.projectiles = [];
+    this.group.visible = true;
+    this.yukaSM.changeTo('idle');
     this.syncTransform();
   }
 

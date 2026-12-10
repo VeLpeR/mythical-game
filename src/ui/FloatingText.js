@@ -23,7 +23,58 @@ export class FloatingTextSystem {
     this.camera = camera;
     this.container = document.getElementById('floating-damage-layer');
     this.items = [];
+    this._barPool = [];
     this._proj = new THREE.Vector3();
+  }
+
+  updateEnemyBars(enemies, bosses, playerPos, lockedTarget = null) {
+    if (!this.container) return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const candidates = [];
+    for (const e of enemies) {
+      if (!e.alive || (e.ambushNight && !e.group.visible)) continue;
+      const dist = Math.hypot(e.position.x - playerPos.x, e.position.z - playerPos.z);
+      if (dist > 22 && e !== lockedTarget) continue;
+      if (e.hp < e.maxHp || e.state === 'staggered' || e === lockedTarget || dist < 11) {
+        candidates.push({ ent: e, yOff: 2.6 * (e.scale || 1), isBoss: false });
+      }
+    }
+    for (const b of bosses) {
+      if (!b.alive || !b.activeEncounter) continue;
+      candidates.push({ ent: b, yOff: 3.1 * (b.scale || 1.5), isBoss: true });
+    }
+
+    let used = 0;
+    for (const { ent, yOff, isBoss } of candidates) {
+      if (isBoss) continue; // Boss already has dedicated HUD boss bar
+      this._proj.set(ent.position.x, ent.position.y + yOff, ent.position.z).project(this.camera);
+      if (this._proj.z > 1 || this._proj.x < -1 || this._proj.x > 1 || this._proj.y < -1 || this._proj.y > 1) continue;
+      let bar = this._barPool[used];
+      if (!bar) {
+        const el = document.createElement('div');
+        el.className = 'world-hp-bar';
+        const fill = document.createElement('div');
+        fill.className = 'fill';
+        const armor = document.createElement('div');
+        armor.className = 'armor';
+        el.append(fill, armor);
+        this.container.appendChild(el);
+        bar = { el, fill, armor };
+        this._barPool.push(bar);
+      }
+      const sx = (this._proj.x * 0.5 + 0.5) * w;
+      const sy = (-this._proj.y * 0.5 + 0.5) * h;
+      bar.el.style.display = 'block';
+      bar.el.classList.toggle('staggered', ent.state === 'staggered');
+      bar.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      bar.fill.style.width = `${Math.max(0, Math.min(100, (ent.hp / ent.maxHp) * 100)).toFixed(1)}%`;
+      bar.armor.style.width = ent.maxArmor > 0 ? `${Math.max(0, Math.min(100, (ent.armor / ent.maxArmor) * 100)).toFixed(1)}%` : '0%';
+      used++;
+    }
+    for (let i = used; i < this._barPool.length; i++) {
+      this._barPool[i].el.style.display = 'none';
+    }
   }
 
   spawn(worldPos, text, type = 'physical', big = false) {

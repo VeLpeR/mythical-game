@@ -65,12 +65,22 @@ function startStaticServer(preferredPort = 48210) {
         return;
       }
       const relPath = cleanUrl === '/' ? 'index.html' : cleanUrl.replace(/^\/+/, '');
-      const fullPath = path.resolve(ROOT_DIR, relPath);
+      let fullPath = path.resolve(ROOT_DIR, relPath);
 
       if (!fullPath.startsWith(ROOT_DIR)) {
         res.writeHead(403);
         res.end('Forbidden');
         return;
+      }
+
+      // Packaged .exe fallback: electron-builder strips node_modules/**/examples/** from app.asar,
+      // so we ship three/examples/jsm via extraResources/three-jsm.
+      const threeJsmPrefix = 'node_modules/three/examples/jsm/';
+      if (app.isPackaged && relPath.startsWith(threeJsmPrefix)) {
+        const resPath = path.resolve(process.resourcesPath, 'three-jsm', relPath.slice(threeJsmPrefix.length));
+        if (resPath.startsWith(path.resolve(process.resourcesPath, 'three-jsm'))) {
+          fullPath = resPath;
+        }
       }
 
       fs.readFile(fullPath, (err, data) => {

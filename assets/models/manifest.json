@@ -1,4 +1,228 @@
 {
-  "files": [],
-  "metadata": {}
+  "files": [
+    "./assets/models/characters/boss_agni_guardian.glb",
+    "./assets/models/characters/boss_kumbha_rakshasa.glb",
+    "./assets/models/characters/boss_mahasura.glb",
+    "./assets/models/characters/boss_takshaka_spawn.glb",
+    "./assets/models/characters/boss_vanguard_captain.glb",
+    "./assets/models/characters/boss_varuna_guardian.glb",
+    "./assets/models/characters/boss_vayu_guardian.glb",
+    "./assets/models/characters/enemy_agni_imp.glb",
+    "./assets/models/characters/enemy_asura_scout.glb",
+    "./assets/models/characters/enemy_jala_serpent.glb",
+    "./assets/models/characters/enemy_rakshasa.glb",
+    "./assets/models/characters/enemy_vayu_harpy.glb",
+    "./assets/models/characters/npc_acharya.glb",
+    "./assets/models/characters/npc_kesari.glb",
+    "./assets/models/characters/npc_tvashta.glb",
+    "./assets/models/characters/npc_vasuki.glb",
+    "./assets/models/characters/player.glb",
+    "./assets/models/characters/wildlife_deer.glb",
+    "./assets/models/structures/boulder.glb",
+    "./assets/models/structures/bush.glb",
+    "./assets/models/structures/clay_pot.glb",
+    "./assets/models/structures/fern_plant.glb",
+    "./assets/models/structures/floating_bridge.glb",
+    "./assets/models/structures/grass_tuft.glb",
+    "./assets/models/structures/gurukul_hut.glb",
+    "./assets/models/structures/lantern_post.glb",
+    "./assets/models/structures/lily_pad.glb",
+    "./assets/models/structures/mossy_pillar.glb",
+    "./assets/models/structures/obsidian_pillar.glb",
+    "./assets/models/structures/rock_spire.glb",
+    "./assets/models/structures/signpost.glb",
+    "./assets/models/structures/tree_oak.glb",
+    "./assets/models/structures/tree_palm.glb",
+    "./assets/models/structures/tree_pine.glb",
+    "./assets/models/structures/wildflower.glb",
+    "./assets/models/structures/wooden_crate.glb",
+    "./assets/models/weapons/khadga.glb"
+  ],
+  "metadata": {
+    "./assets/models/characters/boss_agni_guardian.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 3.4
+    },
+    "./assets/models/characters/boss_kumbha_rakshasa.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 3.15
+    },
+    "./assets/models/characters/boss_mahasura.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 4.1
+    },
+    "./assets/models/characters/boss_takshaka_spawn.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 2.95
+    },
+    "./assets/models/characters/boss_vanguard_captain.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 2.85
+    },
+    "./assets/models/characters/boss_varuna_guardian.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 3.3
+    },
+    "./assets/models/characters/boss_vayu_guardian.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 3.3
+    },
+    "./assets/models/characters/enemy_agni_imp.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.45
+    },
+    "./assets/models/characters/enemy_asura_scout.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.82
+    },
+    "./assets/models/characters/enemy_jala_serpent.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.75
+    },
+    "./assets/models/characters/enemy_rakshasa.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 2.35
+    },
+    "./assets/models/characters/enemy_vayu_harpy.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.65
+    },
+    "./assets/models/characters/npc_acharya.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.88
+    },
+    "./assets/models/characters/npc_kesari.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.85
+    },
+    "./assets/models/characters/npc_tvashta.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.88
+    },
+    "./assets/models/characters/npc_vasuki.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.85
+    },
+    "./assets/models/characters/player.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.92
+    },
+    "./assets/models/characters/wildlife_deer.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.45
+    },
+    "./assets/models/structures/boulder.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 2.4
+    },
+    "./assets/models/structures/bush.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 1.25
+    },
+    "./assets/models/structures/clay_pot.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 0.85
+    },
+    "./assets/models/structures/fern_plant.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 0.85
+    },
+    "./assets/models/structures/floating_bridge.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 2.4
+    },
+    "./assets/models/structures/grass_tuft.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 0.65
+    },
+    "./assets/models/structures/gurukul_hut.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 5.2
+    },
+    "./assets/models/structures/lantern_post.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 3
+    },
+    "./assets/models/structures/lily_pad.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 0.16
+    },
+    "./assets/models/structures/mossy_pillar.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 4.5
+    },
+    "./assets/models/structures/obsidian_pillar.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 5.6
+    },
+    "./assets/models/structures/rock_spire.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 4.6
+    },
+    "./assets/models/structures/signpost.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 2.5
+    },
+    "./assets/models/structures/tree_oak.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 6.8
+    },
+    "./assets/models/structures/tree_palm.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 7.2
+    },
+    "./assets/models/structures/tree_pine.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 7.5
+    },
+    "./assets/models/structures/wildflower.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 0.55
+    },
+    "./assets/models/structures/wooden_crate.glb": {
+      "rotateX": 0,
+      "rotateY": 0,
+      "targetHeight": 0.95
+    },
+    "./assets/models/weapons/khadga.glb": {
+      "rotateX": 3.141592653589793,
+      "rotateY": 0,
+      "targetHeight": 1.25
+    }
+  }
 }

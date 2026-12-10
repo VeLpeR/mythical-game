@@ -27,11 +27,17 @@ export class UIManager {
     this.btnPauseExit = document.getElementById('btn-pause-exit');
 
     this.settingVolume = document.getElementById('setting-volume');
+    this.settingSensitivity = document.getElementById('setting-sensitivity');
+    this.settingSensitivityVal = document.getElementById('setting-sensitivity-val');
     this.settingBloom = document.getElementById('setting-bloom');
     this.settingGtao = document.getElementById('setting-gtao');
     this.settingOts = document.getElementById('setting-ots');
     this.settingShadows = document.getElementById('setting-shadows');
     this.settingDpr = document.getElementById('setting-dpr');
+    this.settingSaveSlot = document.getElementById('setting-save-slot');
+    this.btnSlotLoad = document.getElementById('btn-slot-load');
+    this.btnSlotExport = document.getElementById('btn-slot-export');
+    this.btnSlotImport = document.getElementById('btn-slot-import');
 
     this.isJournalOpen = false;
     this.isEndingOpen = false;
@@ -45,15 +51,17 @@ export class UIManager {
   }
 
   _initSettings() {
-    this.settings = { volume: 0.36, bloom: true, gtao: true, ots: true, shadows: true, dpr: 2 };
+    this.settings = { volume: 0.36, sensitivity: 1.0, bloom: true, gtao: false, ots: true, shadows: true, dpr: 1 };
     try {
-      const saved = localStorage.getItem('astra_settings_v1');
+      const saved = localStorage.getItem('astra_settings_v2');
       if (saved) Object.assign(this.settings, JSON.parse(saved));
     } catch {
       // Ignore storage failures
     }
 
     if (this.settingVolume) this.settingVolume.value = String(Math.round(this.settings.volume * 100));
+    if (this.settingSensitivity) this.settingSensitivity.value = String(Math.round((this.settings.sensitivity || 1.0) * 100));
+    if (this.settingSensitivityVal) this.settingSensitivityVal.textContent = `${Number(this.settings.sensitivity || 1.0).toFixed(1)}x`;
     if (this.settingBloom) this.settingBloom.checked = Boolean(this.settings.bloom);
     if (this.settingGtao) this.settingGtao.checked = Boolean(this.settings.gtao);
     if (this.settingOts) this.settingOts.checked = Boolean(this.settings.ots);
@@ -62,13 +70,15 @@ export class UIManager {
 
     const emit = () => {
       this.settings.volume = this.settingVolume ? Number(this.settingVolume.value) / 100 : 0.36;
+      this.settings.sensitivity = this.settingSensitivity ? Number(this.settingSensitivity.value) / 100 : 1.0;
+      if (this.settingSensitivityVal) this.settingSensitivityVal.textContent = `${this.settings.sensitivity.toFixed(1)}x`;
       this.settings.bloom = this.settingBloom ? this.settingBloom.checked : true;
-      this.settings.gtao = this.settingGtao ? this.settingGtao.checked : true;
+      this.settings.gtao = this.settingGtao ? this.settingGtao.checked : false;
       this.settings.ots = this.settingOts ? this.settingOts.checked : true;
       this.settings.shadows = this.settingShadows ? this.settingShadows.checked : true;
-      this.settings.dpr = this.settingDpr ? Number(this.settingDpr.value) : 2;
+      this.settings.dpr = this.settingDpr ? Number(this.settingDpr.value) : 1;
       try {
-        localStorage.setItem('astra_settings_v1', JSON.stringify(this.settings));
+        localStorage.setItem('astra_settings_v2', JSON.stringify(this.settings));
       } catch {
         // Ignore storage failures
       }
@@ -76,6 +86,7 @@ export class UIManager {
     };
 
     this.settingVolume?.addEventListener('input', emit);
+    this.settingSensitivity?.addEventListener('input', emit);
     this.settingBloom?.addEventListener('change', emit);
     this.settingGtao?.addEventListener('change', emit);
     this.settingOts?.addEventListener('change', emit);
@@ -87,7 +98,7 @@ export class UIManager {
     this.settings.ots = Boolean(enabled);
     if (this.settingOts) this.settingOts.checked = Boolean(enabled);
     try {
-      localStorage.setItem('astra_settings_v1', JSON.stringify(this.settings));
+      localStorage.setItem('astra_settings_v2', JSON.stringify(this.settings));
     } catch {
       // Ignore storage failures
     }

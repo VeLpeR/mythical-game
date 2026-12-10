@@ -15,10 +15,13 @@ export class CameraController {
     this.classicOffset = new THREE.Vector3(0, 14.5, 15.5);
     this.otsOffset = new THREE.Vector3(1.45, 4.1, 7.6);
     this.yawAngle = 0;
+    this.pitchAngle = 0.08;
     this.currentLook = new THREE.Vector3();
     this.zoom = 1.0;
     this.shakeIntensity = 0;
     this.shakeDir = new THREE.Vector3();
+    this.fovKick = 0;
+    this.aimZoom = false;
     this.initialized = false;
     this.lockedTarget = null;
 
@@ -72,13 +75,30 @@ export class CameraController {
     this.yawAngle += deltaRad;
   }
 
+  rotatePitch(deltaRad) {
+    this.pitchAngle = THREE.MathUtils.clamp(this.pitchAngle + deltaRad, -0.35, 0.65);
+  }
+
+  setAimZoom(active) {
+    this.aimZoom = Boolean(active);
+  }
+
+  addFovKick(amount = 2.5) {
+    this.fovKick = Math.max(this.fovKick, amount);
+  }
+
   getRotatedOffset() {
+    const isOts = this.cameraMode === 'ots';
+    const base = isOts ? this.otsOffset : this.classicOffset;
+    const distZ = base.z * Math.cos(this.pitchAngle) + base.y * Math.sin(this.pitchAngle) * 0.45;
+    const distY = Math.max(1.6, base.y * Math.cos(this.pitchAngle) + base.z * Math.sin(this.pitchAngle) * 0.65);
+
     const c = Math.cos(this.yawAngle);
     const s = Math.sin(this.yawAngle);
     return new THREE.Vector3(
-      this.offset.x * c + this.offset.z * s,
-      this.offset.y,
-      -this.offset.x * s + this.offset.z * c
+      base.x * c + distZ * s,
+      distY,
+      -base.x * s + distZ * c
     );
   }
 
@@ -123,7 +143,7 @@ export class CameraController {
     this.initialized = true;
   }
 
-  update(dt, targetPos, occluders = []) {
+  update(dt, targetPos, occluders = [], sampleHeight = null) {
     if (!this.initialized) {
       this.snapTo(targetPos);
       return;
@@ -133,10 +153,12 @@ export class CameraController {
       this.lockedTarget = null;
     }
 
+    this.fovKick = Math.max(0, this.fovKick - dt * 16);
     const isOts = this.cameraMode === 'ots';
-    const desiredFov = isOts ? (this.lockedTarget ? 41 : 45) : 52;
+    const baseFov = isOts ? (this.aimZoom ? 37 : this.lockedTarget ? 41 : 45) : 52;
+    const desiredFov = baseFov + this.fovKick;
     if (Math.abs(this.camera.fov - desiredFov) > 0.05) {
-      this.camera.fov += (desiredFov - this.camera.fov) * Math.min(1, 8 * dt);
+      this.camera.fov += (desiredFov - this.camera.fov) * Math.min(1, 10 * dt);
       this.camera.updateProjectionMatrix();
     }
 
@@ -180,14 +202,22 @@ export class CameraController {
       const origin = new THREE.Vector3(targetPos.x, targetPos.y + 1.5, targetPos.z);
       const dir = new THREE.Vector3().subVectors(this._desiredCamPos, origin);
       const maxDist = dir.length();
-      if (maxDist > 1) {
+      if (maxDist > 0.8) {
         dir.normalize();
         this._raycaster.set(origin, dir);
         this._raycaster.far = maxDist;
         const hits = this._raycaster.intersectObjects(occluders, true);
-        if (hits.length > 0 && hits[0].distance > 2.2) {
-          this._desiredCamPos.copy(origin).addScaledVector(dir, hits[0].distance - 0.6);
+        if (hits.length > 0 && hits[0].distance > 1.15) {
+          this._desiredCamPos.copy(origin).addScaledVector(dir, Math.max(0.95, hits[0].distance - 0.5));
         }
+      }
+    }
+
+    // Terrain height clamp so upward pitch never dips below hills/slopes
+    if (sampleHeight) {
+      const groundY = sampleHeight(this._desiredCamPos.x, this._desiredCamPos.z);
+      if (this._desiredCamPos.y < groundY + 0.72) {
+        this._desiredCamPos.y = groundY + 0.72;
       }
     }
 

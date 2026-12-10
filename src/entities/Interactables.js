@@ -18,6 +18,8 @@ export class InteractableManager {
     this.ores = [];
     this.totems = [];
     this.pickups = [];
+    this.destructibles = [];
+    this.chests = [];
 
     this.solarSolved = false;
     this.mantraSolved = false;
@@ -76,6 +78,25 @@ export class InteractableManager {
       ['soma', -112, 88], ['ratna', 112, 74],
     ];
     pickupCoords.forEach(([kind, x, z], i) => this.spawnPickup(kind, x, z, world, `pick_${i}`));
+
+    // Smashable Gurukul Pots & Temple Crates
+    const destructibleCoords = [
+      ['pot', -10.5, 27], ['pot', -11.4, 27.6], ['crate', 10.8, 26.8], ['pot', 11.6, 27.4],
+      ['crate', -13, 37.5], ['pot', -14, 38.2], ['pot', 43, 21], ['crate', 44.2, 22],
+      ['pot', 82, 68], ['crate', 84, 71], ['pot', -74, -56], ['crate', -76, -59],
+      ['pot', 86, -68], ['crate', 88, -71],
+    ];
+    destructibleCoords.forEach(([kind, x, z], i) => this._createDestructible({ id: `dest_${i}`, kind, x, z }, world));
+
+    // 5 Hidden Astral Relic Chests
+    const chestCoords = [
+      { id: 'chest_gurukul', name: 'Gurukul Relic Chest', x: -21, z: 42 },
+      { id: 'chest_dandaka', name: 'Dandaka Grove Chest', x: -96, z: 66 },
+      { id: 'chest_varuna', name: 'Sunken Treasury Chest', x: 108, z: 86 },
+      { id: 'chest_vayu', name: 'Sky-Cliff Sanctum Chest', x: 112, z: -92 },
+      { id: 'chest_agni', name: 'Obsidian Forge Chest', x: -116, z: -84 },
+    ];
+    chestCoords.forEach((c) => this._createChest(c, world));
   }
 
   cleanseTotemsInRange(x, z, range = 4.2) {
@@ -124,6 +145,7 @@ export class InteractableManager {
       const { group, flame, light } = this.assets.buildAgniShrine(spec.x, y, spec.z, spec.discovered);
       this.scene.add(group);
       this.physics.addCircleCollider(spec.x, spec.z, 1.85);
+      world.registerVirtualLight?.({ light, x: spec.x, y: y + 2.4, z: spec.z, color: '#ff8c24', distance: 16 });
       this.shrines.push({ ...spec, y, group, flame, light });
       return;
     }
@@ -315,7 +337,81 @@ export class InteractableManager {
       const d = Math.hypot(playerPos.x - t.x, playerPos.z - t.z);
       if (d < bestDist) { bestDist = d; best = { type: 'totem', data: t, prompt: 'Press [E] to Purify Corrupted Totem' }; }
     }
+    for (const c of this.chests) {
+      if (c.opened) continue;
+      const d = Math.hypot(playerPos.x - c.x, playerPos.z - c.z);
+      if (d < bestDist) { bestDist = d; best = { type: 'chest', data: c, prompt: 'Press [E] to Open Astral Chest' }; }
+    }
     return best;
+  }
+
+  _createDestructible(spec, world) {
+    const y = world.sampleHeight(spec.x, spec.z);
+    const isCrate = spec.kind === 'crate';
+    const mesh = new THREE.Mesh(
+      isCrate ? new THREE.BoxGeometry(0.88, 0.88, 0.88) : new THREE.CylinderGeometry(0.32, 0.42, 0.78, 8),
+      new THREE.MeshStandardMaterial({ color: isCrate ? '#8b5a2b' : '#b45309', roughness: 0.82 })
+    );
+    mesh.position.set(spec.x, y + (isCrate ? 0.44 : 0.39), spec.z);
+    mesh.castShadow = true;
+    const group = new THREE.Group();
+    group.position.set(spec.x, y, spec.z);
+    mesh.position.set(0, isCrate ? 0.44 : 0.39, 0);
+    group.add(mesh);
+    this.scene.add(group);
+    if (this.assets) {
+      this.assets.loadModelBySlug('structures', isCrate ? 'wooden_crate' : 'clay_pot', { targetHeight: isCrate ? 0.95 : 0.85 }).then((loaded) => {
+        if (!loaded) return;
+        group.clear();
+        group.add(loaded.scene);
+      });
+    }
+    this.destructibles.push({ ...spec, y, group, intact: true });
+  }
+
+  hitDestructiblesInRange(x, z, range = 3.6, particles = null, world = null) {
+    let broken = 0;
+    for (const d of this.destructibles) {
+      if (!d.intact) continue;
+      if (Math.hypot(d.x - x, d.z - z) <= range) {
+        d.intact = false;
+        d.group.visible = false;
+        broken++;
+        if (particles) {
+          particles.emitBurst(d.x, d.y + 0.5, d.z, d.kind === 'crate' ? '#a16207' : '#d97706', 14, 6.5, 0.42, 1.1);
+        }
+        if (world && Math.random() < 0.75) {
+          this.spawnPickup(Math.random() < 0.55 ? 'soma' : 'ratna', d.x, d.z, world);
+        }
+      }
+    }
+    return broken;
+  }
+
+  _createChest(spec, world) {
+    const y = world.sampleHeight(spec.x, spec.z);
+    const group = new THREE.Group();
+    group.position.set(spec.x, y, spec.z);
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.72, 0.78),
+      new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.6, metalness: 0.2 })
+    );
+    body.position.y = 0.36;
+    body.castShadow = true;
+    const lid = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.4, 0.4, 1.18, 8, 1, false, 0, Math.PI),
+      new THREE.MeshStandardMaterial({ color: '#fbbf24', metalness: 0.85, roughness: 0.25, emissive: '#92400e', emissiveIntensity: 0.35 })
+    );
+    lid.rotation.z = Math.PI / 2;
+    lid.position.y = 0.72;
+    group.add(body, lid);
+    this.scene.add(group);
+    this.chests.push({ ...spec, y, group, lid, opened: false });
+  }
+
+  applyChestOpenedVisual(c) {
+    c.opened = true;
+    if (c.lid) c.lid.rotation.x = -0.85;
   }
 
   rotateMirror(mirror) {

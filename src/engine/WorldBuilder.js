@@ -42,9 +42,16 @@ export class WorldBuilder {
     this.animatedProps = [];
     this.occluders = [];
     this.fireLights = [];
+    this._pooledFireLights = [];
+    for (let i = 0; i < 4; i++) {
+      const pl = new THREE.PointLight('#ff9e2c', 0, 16, 1.6);
+      this.scene.add(pl);
+      this._pooledFireLights.push(pl);
+    }
     this.elevationZones = [];
     this.grassUniforms = { uWindTime: { value: 0 } };
     this.sky = null;
+    this.clouds = [];
     this.barriers = new Map();
     this.wfcValidated = false;
   }
@@ -55,6 +62,7 @@ export class WorldBuilder {
     this._buildTerrainMesh();
     this._buildLandmarksAndProps();
     this._buildInstancedFoliageAndWalkways();
+    this._buildHorizonAndClouds();
     this.physics.setHeightSampler((x, z) => this.sampleHeight(x, z));
   }
 
@@ -75,14 +83,14 @@ export class WorldBuilder {
     this.sunLight.position.set(55, 80, 45);
     if (this.camera) {
       this.csm = new CSM({
-        maxFar: 175,
-        cascades: 3,
+        maxFar: 125,
+        cascades: 2,
         mode: 'practical',
         parent: this.scene,
-        shadowMapSize: 2048,
+        shadowMapSize: 1024,
         lightDirection: new THREE.Vector3(-0.55, -0.82, -0.45).normalize(),
         lightIntensity: 1.55,
-        shadowBias: -0.00025,
+        shadowBias: -0.0003,
         camera: this.camera,
       });
       this.csm.fade = true;
@@ -299,7 +307,7 @@ export class WorldBuilder {
 
   _buildTerrainMesh() {
     const size = this.gridSize * this.tileSize;
-    const segs = 128;
+    const segs = 96;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
@@ -528,10 +536,15 @@ export class WorldBuilder {
     this.occluders.push(group);
     this.physics.addCircleCollider(x, z, 3.2);
 
-    const diyaLight = new THREE.PointLight('#ff9e2c', 1.8, 12);
-    diyaLight.position.set(x + 0.95, y + 1.55, z + 3.0);
-    this.scene.add(diyaLight);
-    this.fireLights.push({ light: diyaLight, baseIntensity: 1.8, phase: x * 0.7 + z });
+    this.fireLights.push({
+      x: x + 0.95,
+      y: y + 1.55,
+      z: z + 3.0,
+      color: new THREE.Color('#ff9e2c'),
+      baseIntensity: 1.8,
+      distance: 12,
+      phase: x * 0.7 + z,
+    });
   }
 
   _createCampfire(x, z) {
@@ -552,12 +565,17 @@ export class WorldBuilder {
     flame.position.y = 0.52;
     g.add(flame);
 
-    const light = new THREE.PointLight('#ff7b1c', 3.2, 18);
-    light.position.y = 1.2;
-    g.add(light);
-
     this.scene.add(g);
-    this.fireLights.push({ light, flame, baseIntensity: 3.2, phase: 1.3 });
+    this.fireLights.push({
+      x,
+      y: y + 1.2,
+      z,
+      color: new THREE.Color('#ff7b1c'),
+      flame,
+      baseIntensity: 3.2,
+      distance: 18,
+      phase: 1.3,
+    });
     this.physics.addCircleCollider(x, z, 0.85);
   }
 
@@ -566,25 +584,37 @@ export class WorldBuilder {
 
     const grassGeo = new THREE.ConeGeometry(0.14, 0.72, 4);
     grassGeo.translate(0, 0.36, 0);
-    const grassMat = new THREE.MeshStandardMaterial({ color: '#4d7c3f', roughness: 0.88 });
-    grassMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uWindTime = this.grassUniforms.uWindTime;
-      shader.vertexShader = 'uniform float uWindTime;\n' + shader.vertexShader;
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-         float sway = sin(uWindTime * 2.4 + position.x * 0.8 + instanceMatrix[3][0] * 0.35 + instanceMatrix[3][2] * 0.35) * 0.16;
-         transformed.x += sway * clamp(position.y, 0.0, 1.0);`
-      );
+    const applyWindShader = (mat, amp = 0.14) => {
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uWindTime = this.grassUniforms.uWindTime;
+        shader.vertexShader = 'uniform float uWindTime;\n' + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           float sway = sin(uWindTime * 2.4 + position.x * 0.8 + instanceMatrix[3][0] * 0.35 + instanceMatrix[3][2] * 0.35) * ${amp.toFixed(2)};
+           transformed.x += sway * clamp(position.y, 0.0, 1.0);`
+        );
+      };
+      mat.needsUpdate = true;
     };
+    const grassMat = new THREE.MeshStandardMaterial({ color: '#4d7c3f', roughness: 0.88 });
+    applyWindShader(grassMat, 0.16);
 
-    const grassCount = 3400;
+    const grassCount = 950;
     const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
     grassMesh.receiveShadow = true;
 
     const flowerGeo = new THREE.DodecahedronGeometry(0.18, 0);
     const flowerMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#92400e', emissiveIntensity: 0.25, roughness: 0.65 });
-    const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, 650);
+    const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, 200);
+
+    const fernMesh = new THREE.InstancedMesh(new THREE.ConeGeometry(0.35, 0.75, 5), new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.85 }), 200);
+    const boulderMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.1, 0), this.assets.materials.sandstone, 90);
+    boulderMesh.castShadow = false;
+    boulderMesh.receiveShadow = true;
+    const spireMesh = new THREE.InstancedMesh(new THREE.ConeGeometry(1.2, 4.2, 6), this.assets.materials.obsidian, 45);
+    spireMesh.castShadow = false;
+    const lilyMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.45, 0.45, 0.08, 8), new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.75 }), 80);
 
     const slabGeo = new THREE.CylinderGeometry(0.62, 0.7, 0.1, 7);
     const slabMat = this.assets.materials.sandstone;
@@ -595,6 +625,10 @@ export class WorldBuilder {
     let gIdx = 0;
     let fIdx = 0;
     let sIdx = 0;
+    let fernIdx = 0;
+    let bldIdx = 0;
+    let sprIdx = 0;
+    let lilIdx = 0;
 
     const pathSegments = [
       [0, 38, 0, -118],
@@ -620,9 +654,9 @@ export class WorldBuilder {
       }
     }
 
-    for (let attempt = 0; attempt < 14000 && (gIdx < grassCount || fIdx < 650 || sIdx < 520); attempt++) {
-      const wx = (Math.random() - 0.5) * 340;
-      const wz = (Math.random() - 0.5) * 340;
+    for (let attempt = 0; attempt < 12000 && (gIdx < grassCount || fIdx < 200 || fernIdx < 200 || bldIdx < 90 || sprIdx < 45 || lilIdx < 80); attempt++) {
+      const wx = (Math.random() - 0.5) * 345;
+      const wz = (Math.random() - 0.5) * 345;
       const gx = Math.min(this.gridSize - 1, Math.max(0, Math.floor((wx + halfWorld) / this.tileSize)));
       const gz = Math.min(this.gridSize - 1, Math.max(0, Math.floor((wz + halfWorld) / this.tileSize)));
       const tile = this.wfcGrid[gz][gx];
@@ -631,16 +665,43 @@ export class WorldBuilder {
       if ((tile === WFC_TILES.MEADOW || tile === WFC_TILES.GROVE) && gIdx < grassCount) {
         dummy.position.set(wx, y, wz);
         dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
-        const sc = 0.75 + Math.random() * 0.85;
+        const sc = 0.9 + Math.random() * 0.9;
         dummy.scale.set(sc, sc, sc);
         dummy.updateMatrix();
         grassMesh.setMatrixAt(gIdx++, dummy.matrix);
-      } else if ((tile === WFC_TILES.MEADOW || tile === WFC_TILES.WATER_EDGE) && fIdx < 650) {
-        dummy.position.set(wx, y + 0.2, wz);
-        dummy.rotation.set(0, Math.random() * Math.PI, 0);
-        dummy.scale.setScalar(0.7 + Math.random() * 0.6);
+      } else if ((tile === WFC_TILES.GROVE || tile === WFC_TILES.WATER_EDGE) && fernIdx < 200) {
+        dummy.position.set(wx, y, wz);
+        dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+        const sc = 0.95 + Math.random() * 0.8;
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        fernMesh.setMatrixAt(fernIdx++, dummy.matrix);
+      } else if ((tile === WFC_TILES.MEADOW || tile === WFC_TILES.WATER_EDGE) && fIdx < 200) {
+        dummy.position.set(wx, y + 0.04, wz);
+        dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+        dummy.scale.setScalar(0.95 + Math.random() * 0.65);
         dummy.updateMatrix();
         flowerMesh.setMatrixAt(fIdx++, dummy.matrix);
+      } else if ((tile === WFC_TILES.WATER || tile === WFC_TILES.WATER_EDGE) && y < 0.05 && lilIdx < 80) {
+        dummy.position.set(wx, -0.14, wz);
+        dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+        dummy.scale.setScalar(1.0 + Math.random() * 0.9);
+        dummy.updateMatrix();
+        lilyMesh.setMatrixAt(lilIdx++, dummy.matrix);
+      } else if ((tile === WFC_TILES.MOUNTAIN || tile === WFC_TILES.VOLCANIC || tile === WFC_TILES.GROVE) && bldIdx < 90 && Math.hypot(wx, wz - 32) > 28) {
+        dummy.position.set(wx, y - 0.15, wz);
+        dummy.rotation.set((Math.random() - 0.5) * 0.25, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.25);
+        const sc = 0.9 + Math.random() * 1.1;
+        dummy.scale.set(sc, sc * 0.85, sc);
+        dummy.updateMatrix();
+        boulderMesh.setMatrixAt(bldIdx++, dummy.matrix);
+      } else if ((tile === WFC_TILES.VOLCANIC || tile === WFC_TILES.MOUNTAIN) && sprIdx < 45) {
+        dummy.position.set(wx, y - 0.2, wz);
+        dummy.rotation.set((Math.random() - 0.5) * 0.2, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.2);
+        const sc = 0.85 + Math.random() * 0.9;
+        dummy.scale.set(sc, sc * (0.9 + Math.random() * 0.5), sc);
+        dummy.updateMatrix();
+        spireMesh.setMatrixAt(sprIdx++, dummy.matrix);
       } else if (tile === WFC_TILES.PATH && sIdx < 520) {
         dummy.position.set(wx, y + 0.02, wz);
         dummy.rotation.set(0, Math.random() * Math.PI, 0);
@@ -652,12 +713,33 @@ export class WorldBuilder {
 
     grassMesh.count = gIdx;
     flowerMesh.count = fIdx;
+    fernMesh.count = fernIdx;
+    boulderMesh.count = bldIdx;
+    spireMesh.count = sprIdx;
+    lilyMesh.count = lilIdx;
     slabMesh.count = sIdx;
-    grassMesh.instanceMatrix.needsUpdate = true;
-    flowerMesh.instanceMatrix.needsUpdate = true;
-    slabMesh.instanceMatrix.needsUpdate = true;
+    [grassMesh, flowerMesh, fernMesh, boulderMesh, spireMesh, lilyMesh, slabMesh].forEach((m) => {
+      m.instanceMatrix.needsUpdate = true;
+    });
 
-    this.scene.add(grassMesh, flowerMesh, slabMesh);
+    this.scene.add(grassMesh, flowerMesh, fernMesh, boulderMesh, spireMesh, lilyMesh, slabMesh);
+
+    // Swap primitive foliage/rocks with real sculpted 3D GLB templates in 1 draw call each
+    const swapGLB = (slug, targetMesh, targetHeight, windAmp = 0) => {
+      this.assets.loadInstancedTemplates(slug, { targetHeight }).then((tpls) => {
+        if (!tpls || !tpls.length) return;
+        targetMesh.geometry = tpls[0].geometry;
+        const mat = tpls[0].material.clone();
+        if (windAmp > 0) applyWindShader(mat, windAmp);
+        targetMesh.material = mat;
+      });
+    };
+    swapGLB('grass_tuft', grassMesh, 0.68, 0.14);
+    swapGLB('wildflower', flowerMesh, 0.55, 0.08);
+    swapGLB('fern_plant', fernMesh, 0.9, 0.12);
+    swapGLB('boulder', boulderMesh, 2.2, 0);
+    swapGLB('rock_spire', spireMesh, 4.6, 0);
+    swapGLB('lily_pad', lilyMesh, 0.16, 0);
   }
 
   _createTempleArch(x, z, color) {
@@ -684,12 +766,19 @@ export class WorldBuilder {
       new THREE.MeshBasicMaterial({ color: colorHex })
     );
     flame.position.y = 1.6;
-    const light = new THREE.PointLight(colorHex, 1.35, 11);
-    light.position.y = 1.85;
-    g.add(plinth, bowl, flame, light);
+    g.add(plinth, bowl, flame);
 
     this.scene.add(g);
-    this.fireLights.push({ light, flame, baseIntensity: 1.35, phase: x * 0.4 + z * 0.2 });
+    this.fireLights.push({
+      x,
+      y: y + 1.85,
+      z,
+      color: new THREE.Color(colorHex),
+      flame,
+      baseIntensity: 1.35,
+      distance: 11,
+      phase: x * 0.4 + z * 0.2,
+    });
     this.physics.addCircleCollider(x, z, 0.65);
   }
 
@@ -712,7 +801,7 @@ export class WorldBuilder {
     );
     trunkMesh.castShadow = true;
     crownLowerMesh.castShadow = true;
-    crownUpperMesh.castShadow = true;
+    crownUpperMesh.castShadow = false;
 
     for (let i = 0; i < count; i++) {
       const [x, z] = positions[i];
@@ -746,6 +835,72 @@ export class WorldBuilder {
     crownLowerMesh.instanceMatrix.needsUpdate = true;
     crownUpperMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(rootMesh, trunkMesh, crownLowerMesh, crownUpperMesh);
+
+    // Swap fallback sphere-trees cleanly with sculpted 3D tree_oak.glb (1 draw call total!)
+    this.assets.loadInstancedTemplates('tree_oak', { targetHeight: 7.4 }).then((tpls) => {
+      if (!tpls || !tpls.length) return;
+      const treeInst = new THREE.InstancedMesh(tpls[0].geometry, tpls[0].material, count);
+      treeInst.castShadow = true;
+      treeInst.receiveShadow = true;
+      for (let i = 0; i < count; i++) {
+        const [x, z] = positions[i];
+        const y = this.sampleTerrainHeight(x, z);
+        dummy.position.set(x, y - 0.1, z);
+        dummy.rotation.set(0, ((x * 0.37 + z * 0.73) % (Math.PI * 2)), 0);
+        const sc = 0.85 + (((i * 7) % 10) * 0.045);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        treeInst.setMatrixAt(i, dummy.matrix);
+      }
+      treeInst.instanceMatrix.needsUpdate = true;
+      this.scene.remove(rootMesh, trunkMesh, crownLowerMesh, crownUpperMesh);
+      this.scene.add(treeInst);
+    });
+  }
+
+  _buildHorizonAndClouds() {
+    // Distant Himalayan/Vindhya mountain silhouette ring encircling the realm
+    const peakCount = 36;
+    const mountainGeo = new THREE.ConeGeometry(34, 46, 5);
+    const mountainMat = new THREE.MeshStandardMaterial({
+      color: '#2e344d',
+      roughness: 0.96,
+      metalness: 0.02,
+    });
+    const mountains = new THREE.InstancedMesh(mountainGeo, mountainMat, peakCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < peakCount; i++) {
+      const a = (i / peakCount) * Math.PI * 2;
+      const r = 218 + (i % 3) * 18;
+      const h = 0.75 + (i % 5) * 0.25;
+      dummy.position.set(Math.cos(a) * r, 14 * h, Math.sin(a) * r);
+      dummy.rotation.set(0, a + 0.4, 0);
+      dummy.scale.set(1.2 + (i % 2) * 0.4, h, 1.1);
+      dummy.updateMatrix();
+      mountains.setMatrixAt(i, dummy.matrix);
+    }
+    mountains.instanceMatrix.needsUpdate = true;
+    this.scene.add(mountains);
+
+    // High-altitude drifting clouds
+    const cloudMat = new THREE.MeshBasicMaterial({
+      color: '#f8fafc',
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 16; i++) {
+      const g = new THREE.Group();
+      for (let b = 0; b < 3; b++) {
+        const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(4.5 + b * 1.4, 1), cloudMat);
+        puff.position.set((b - 1) * 5.2, b === 1 ? 1.4 : 0, (b % 2) * 2.2);
+        puff.scale.set(1.5, 0.55, 1.1);
+        g.add(puff);
+      }
+      g.position.set((Math.random() - 0.5) * 320, 38 + Math.random() * 14, (Math.random() - 0.5) * 320);
+      this.scene.add(g);
+      this.clouds.push({ mesh: g, speed: 1.4 + Math.random() * 1.6 });
+    }
   }
 
   _createTemplePlatform(x, z, radius, color, obsidian = false) {
@@ -973,6 +1128,20 @@ export class WorldBuilder {
     return { text: `${phase} (${pad(hrs)}:${pad(mins)})`, icon };
   }
 
+  registerVirtualLight({ light, x, y, z, color = '#ff8c24', distance = 16 }) {
+    this.fireLights.push({
+      light,
+      x,
+      y,
+      z,
+      color: new THREE.Color(color),
+      baseIntensity: light?.intensity ?? 0,
+      distance,
+      phase: x * 0.3 + z * 0.5,
+      isExternal: true,
+    });
+  }
+
   update(dt) {
     this.timeOfDay = (this.timeOfDay + dt / this.dayDurationSeconds) % 1.0;
 
@@ -981,13 +1150,48 @@ export class WorldBuilder {
     this.lavaMat.uniforms.uTime.value = now;
     this.grassUniforms.uWindTime.value = now;
 
+    // Assign only the 4 closest active virtual lights to the fixed PointLight pool
+    const camX = this.camera ? this.camera.position.x : 0;
+    const camZ = this.camera ? this.camera.position.z : 40;
+    const topLights = [];
     for (let i = 0; i < this.fireLights.length; i++) {
       const f = this.fireLights[i];
+      const base = f.isExternal ? (f.light?.intensity ?? 0) : f.baseIntensity;
+      if (base <= 0.01) continue;
       const flicker = 0.85 + Math.sin(now * 11 + f.phase) * 0.1 + Math.cos(now * 17 + f.phase * 2) * 0.08;
-      f.light.intensity = f.baseIntensity * flicker;
       if (f.flame) {
         f.flame.scale.set(1, 0.88 + flicker * 0.25, 1);
       }
+      const dx = f.x - camX;
+      const dz = f.z - camZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > 2600) continue; // > ~51m away: skip point light contribution
+      const score = distSq;
+      if (topLights.length < 4) {
+        topLights.push({ f, intensity: base * flicker, score });
+        topLights.sort((a, b) => a.score - b.score);
+      } else if (score < topLights[3].score) {
+        topLights[3] = { f, intensity: base * flicker, score };
+        topLights.sort((a, b) => a.score - b.score);
+      }
+    }
+    for (let i = 0; i < this._pooledFireLights.length; i++) {
+      const pl = this._pooledFireLights[i];
+      const slot = topLights[i];
+      if (slot) {
+        pl.position.set(slot.f.x, slot.f.y, slot.f.z);
+        pl.color.copy(slot.f.color);
+        pl.intensity = slot.intensity;
+        pl.distance = slot.f.distance;
+      } else {
+        pl.intensity = 0;
+      }
+    }
+
+    for (let i = 0; i < this.clouds.length; i++) {
+      const c = this.clouds[i];
+      c.mesh.position.x += c.speed * dt;
+      if (c.mesh.position.x > 190) c.mesh.position.x = -190;
     }
 
     for (let i = 0; i < this.animatedProps.length; i++) {

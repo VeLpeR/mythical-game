@@ -71,16 +71,17 @@ export class AstraSystem {
     if (player.astraCooldowns[astraId] > 0) {
       return { ok: false, reason: `${spec.name} recharging (${player.astraCooldowns[astraId].toFixed(1)}s)` };
     }
-    if (player.tapas < spec.cost) {
-      return { ok: false, reason: `Not enough Tapas (Need ${spec.cost})` };
+    const effectiveCost = player.sadhanaPerks?.astraMastery ? Math.round(spec.cost * 0.75) : spec.cost;
+    if (player.tapas < effectiveCost) {
+      return { ok: false, reason: `Not enough Tapas (Need ${effectiveCost})` };
     }
 
-    player.tapas -= spec.cost;
+    player.tapas -= effectiveCost;
     player.astraCooldowns[astraId] = spec.cooldown;
     if (player.triggerAstraAnimation) player.triggerAstraAnimation(astraId);
     this.audio.playAstraChime(astraId);
 
-    const karmaBonus = player.dharma >= 25 ? 1.25 : 1.0;
+    const karmaBonus = (player.dharma >= 25 ? 1.25 : 1.0) * (player.sadhanaPerks?.astraMastery ? 1.18 : 1.0);
     const forward = new THREE.Vector3(Math.sin(player.facingAngle), 0, Math.cos(player.facingAngle));
     const origin = player.position.clone();
 

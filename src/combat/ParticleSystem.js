@@ -194,6 +194,15 @@ export class ParticleSystem {
     }
   }
 
+  spawnFootstepEffect(pos, isWater = false) {
+    if (!pos) return;
+    if (isWater) {
+      this.spawnShockwaveRing(pos.x, pos.y + 0.04, pos.z, '#7dd3fc', 1.35, 0.35);
+    } else {
+      this.emitBurst(pos.x, pos.y + 0.08, pos.z, '#d6c7a9', 2, 1.8, 0.24, 0.48);
+    }
+  }
+
   updateAmbient(dt, playerPos, regionName, isNight, sampleHeight) {
     this._ambientSpawnTimer += dt;
     if (this._ambientSpawnTimer < 0.14 || this.ambientParticles.length >= 42) return;
@@ -220,19 +229,25 @@ export class ParticleSystem {
         phase: Math.random() * 6,
       });
     } else if (regionName.includes('Varuna')) {
-      // Drifting azure mist motes
-      const mat = this._getMat('#7dd3fc');
-      const mesh = new THREE.Mesh(this._geo, mat);
-      mesh.position.set(rx, baseY + 0.6 + Math.random() * 1.4, rz);
-      mesh.scale.setScalar(1.3);
+      // Monsoon rain streaks + drifting mist motes
+      const isRain = Math.random() < 0.65;
+      const mat = this._getMat(isRain ? '#bae6fd' : '#7dd3fc');
+      const mesh = new THREE.Mesh(isRain ? this._streakGeo : this._geo, mat);
+      if (isRain) {
+        mesh.rotation.z = Math.PI * 0.44;
+        mesh.position.set(rx, baseY + 8.5 + Math.random() * 3.5, rz);
+      } else {
+        mesh.position.set(rx, baseY + 0.6 + Math.random() * 1.4, rz);
+        mesh.scale.setScalar(1.25);
+      }
       this.scene.add(mesh);
       this.ambientParticles.push({
         mesh,
-        vx: 0.9 + Math.random() * 0.6,
-        vy: 0.15,
-        vz: (Math.random() - 0.5) * 0.6,
-        life: 2.6,
-        flutter: true,
+        vx: isRain ? -1.4 : 0.9 + Math.random() * 0.6,
+        vy: isRain ? -16.5 : 0.15,
+        vz: isRain ? 0.5 : (Math.random() - 0.5) * 0.6,
+        life: isRain ? 0.58 : 2.6,
+        flutter: !isRain,
         phase: Math.random() * 6,
       });
     } else if (regionName.includes('Vayu')) {

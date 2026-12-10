@@ -44,6 +44,21 @@ export class HUD {
     this.fpsCounter = document.getElementById('fps-counter');
     this.toastContainer = document.getElementById('toast-container');
     this.audioIcon = document.getElementById('audio-icon');
+    this.bossIntroBanner = document.getElementById('boss-intro-banner');
+    this.bossIntroTitle = document.getElementById('boss-intro-title');
+    this.bossIntroSub = document.getElementById('boss-intro-sub');
+    this._bossIntroTimeout = null;
+  }
+
+  showBossIntro(name, subtitle = 'ASTRAL GUARDIAN AWAKENS') {
+    if (!this.bossIntroBanner) return;
+    if (this.bossIntroTitle) this.bossIntroTitle.textContent = name.toUpperCase();
+    if (this.bossIntroSub) this.bossIntroSub.textContent = subtitle;
+    this.bossIntroBanner.classList.remove('hidden');
+    clearTimeout(this._bossIntroTimeout);
+    this._bossIntroTimeout = setTimeout(() => {
+      this.bossIntroBanner.classList.add('hidden');
+    }, 2600);
   }
 
   show() {

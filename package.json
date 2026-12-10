@@ -9,7 +9,9 @@
     "serve": "python -m http.server 8080",
     "test": "node --test tests/run-tests.mjs",
     "fetch:models": "node scripts/fetch-cc0-models.mjs",
-    "build:exe": "electron-builder --win"
+    "build:exe": "electron-builder --win",
+    "build:installer": "electron-builder --win nsis",
+    "build:portable": "electron-builder --win portable"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",
@@ -24,22 +26,59 @@
   "build": {
     "appId": "com.astra.chronicles",
     "productName": "Astra Chronicles of the Astral Realms",
+    "electronLanguages": [
+      "en-US"
+    ],
     "directories": {
       "output": "dist"
     },
+    "asarUnpack": [
+      "assets/models/**/*"
+    ],
     "files": [
       "index.html",
       "styles.css",
       "src/**/*",
       "assets/**/*",
       "electron/**/*",
-      "node_modules/three/**/*",
-      "node_modules/yuka/**/*",
-      "node_modules/camera-controls/**/*",
-      "node_modules/@dimforge/rapier3d-compat/**/*"
+      "!assets/vendor/**",
+      "node_modules/three/build/three.module.js",
+      "node_modules/three/package.json",
+      "node_modules/yuka/build/yuka.module.js",
+      "node_modules/yuka/package.json",
+      "node_modules/camera-controls/dist/camera-controls.module.js",
+      "node_modules/camera-controls/package.json",
+      "node_modules/@dimforge/rapier3d-compat/rapier.es.js",
+      "node_modules/@dimforge/rapier3d-compat/package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/three/examples/jsm",
+        "to": "three-jsm",
+        "filter": [
+          "csm/**/*",
+          "environments/RoomEnvironment.js",
+          "loaders/GLTFLoader.js",
+          "loaders/DRACOLoader.js",
+          "libs/draco/**/*",
+          "math/**/*",
+          "objects/Sky.js",
+          "postprocessing/**/*",
+          "shaders/**/*",
+          "utils/**/*"
+        ]
+      }
     ],
     "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
       "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
         {
           "target": "portable",
           "arch": [
@@ -47,6 +86,16 @@
           ]
         }
       ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "shortcutName": "Astra Chronicles"
     }
   },
   "allowScripts": {

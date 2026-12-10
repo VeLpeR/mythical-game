@@ -14,6 +14,12 @@ export class Minimap {
     this.onFastTravel = onFastTravel;
     this._shrinesRef = [];
 
+    this._fogBuffer = document.createElement('canvas');
+    this._fogBuffer.width = this.miniCanvas.width;
+    this._fogBuffer.height = this.miniCanvas.height;
+    this._fogBufferCtx = this._fogBuffer.getContext('2d');
+    this._lastFogRedraw = 0;
+
     this.btnClose.addEventListener('click', () => this.closeWorldMap());
     this.worldCanvas.addEventListener('click', (e) => this._handleWorldMapClick(e));
   }
@@ -29,21 +35,26 @@ export class Minimap {
     const ctx = this.miniCtx;
     const W = this.miniCanvas.width;
     const H = this.miniCanvas.height;
-    ctx.fillStyle = '#09080f';
-    ctx.fillRect(0, 0, W, H);
 
-    const gSize = world.gridSize;
-    const cellPx = W / gSize;
-
-    // Draw discovered tiles (Fog of War)
-    for (let gz = 0; gz < gSize; gz++) {
-      for (let gx = 0; gx < gSize; gx++) {
-        if (!world.fogGrid[gz * gSize + gx]) continue;
-        const tile = world.wfcGrid[gz][gx];
-        ctx.fillStyle = this._tileColor(tile);
-        ctx.fillRect(gx * cellPx, gz * cellPx, cellPx + 0.5, cellPx + 0.5);
+    const now = performance.now();
+    if (now - this._lastFogRedraw > 250) {
+      this._lastFogRedraw = now;
+      const bCtx = this._fogBufferCtx;
+      bCtx.fillStyle = '#09080f';
+      bCtx.fillRect(0, 0, W, H);
+      const gSize = world.gridSize;
+      const cellPx = W / gSize;
+      for (let gz = 0; gz < gSize; gz++) {
+        for (let gx = 0; gx < gSize; gx++) {
+          if (!world.fogGrid[gz * gSize + gx]) continue;
+          const tile = world.wfcGrid[gz][gx];
+          bCtx.fillStyle = this._tileColor(tile);
+          bCtx.fillRect(gx * cellPx, gz * cellPx, cellPx + 0.5, cellPx + 0.5);
+        }
       }
     }
+
+    ctx.drawImage(this._fogBuffer, 0, 0);
 
     // Discovered Agni-Kund Shrines (Flame diamond icons)
     for (const s of interactables.shrines) {

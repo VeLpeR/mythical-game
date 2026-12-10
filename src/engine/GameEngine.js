@@ -10,6 +10,7 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { MythicShaders } from '../../assets/shaders/MythicShaders.js';
 import { ECSWorld } from './ECS.js';
 import { AssetManager } from './AssetManager.js';
+import { AnimationStateMachine } from './AnimationStateMachine.js';
 import { InputManager } from './InputManager.js';
 import { CameraController } from './CameraController.js';
 import { PhysicsSystem } from './Physics.js';
@@ -67,10 +68,10 @@ export class GameEngine {
     this.composer.addPass(this.gtaoPass);
 
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(w, h),
-      0.38,
-      0.46,
-      0.82
+      new THREE.Vector2(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2))),
+      0.34,
+      0.44,
+      0.84
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -90,7 +91,17 @@ export class GameEngine {
     this.audio = new AudioEngine();
     this.floatingText = new FloatingTextSystem(this.camera);
     this.hitStopTimer = 0;
-    this.combat = new CombatSystem(this.particles, this.audio, this.cameraCtrl, this.floatingText, (sec) => this.triggerHitStop(sec));
+    this._attackBuffer = null;
+    this._crosshairHitTimer = 0;
+    this._crosshairSwingTimer = 0;
+    this.combat = new CombatSystem(
+      this.particles,
+      this.audio,
+      this.cameraCtrl,
+      this.floatingText,
+      (sec) => this.triggerHitStop(sec),
+      (isBig) => this._flashCrosshairHit(isBig)
+    );
     this.astraSystem = new AstraSystem(this.scene, this.world, this.particles, this.audio, this.cameraCtrl, this.floatingText, (sec) => this.triggerHitStop(sec));
     this.questManager = new QuestManager();
 
@@ -133,6 +144,8 @@ export class GameEngine {
     this.hoveredTarget = null;
     this._hazardToastCooldown = 0;
 
+    this.crosshairEl = document.getElementById('crosshair');
+
     // UI
     this.hud = new HUD();
     this.ui = new UIManager();
@@ -148,17 +161,23 @@ export class GameEngine {
     this.shrineUI = new ShrineUI({
       onMeditate: () => this._meditateAtShrine(),
       onUpgradeWeapon: () => this._upgradeActiveWeapon(),
+      onUnlockSadhana: (perk) => this._unlockSadhanaPerk(perk),
       onFastTravel: (shrine) => this.fastTravelTo(shrine),
+      onBossRematch: (boss) => this._startBossRematch(boss),
       onClose: () => this._syncInputLock(),
     });
 
     this.running = false;
+    this.started = false;
     this._lastTime = 0;
     this._fpsSmooth = 60;
     this._autoSaveTimer = 0;
     this._hazardTickTimer = 0;
     this._dawnRegenTimer = 0;
     this._activeShrine = null;
+    this._dialogueTarget = null;
+    this._announcedBosses = new Set();
+    this.ambientActors = [];
 
     this._bindGlobalEvents();
     this._buildWorldAndEntities();
@@ -171,15 +190,46 @@ export class GameEngine {
     if (!s) return;
     this.audio.setMasterVolume(s.volume);
     if (this.bloomPass) this.bloomPass.enabled = Boolean(s.bloom);
-    if (this.gtaoPass) this.gtaoPass.enabled = s.gtao !== false;
+    if (this.gtaoPass) this.gtaoPass.enabled = Boolean(s.gtao);
+    if (this.smaaPass) this.smaaPass.enabled = Boolean(s.gtao);
     this.cameraCtrl.setCameraMode(s.ots === false ? 'classic' : 'ots');
     this.renderer.shadowMap.enabled = Boolean(s.shadows);
     this.world?.setShadowsEnabled(s.shadows);
-    const maxDpr = Number(s.dpr) || 2;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    const maxDpr = Number(s.dpr) || 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    this.renderer.setPixelRatio(dpr);
+    if (this.composer) this.composer.setPixelRatio(dpr);
+    this._updateCrosshairVisibility();
+  }
+
+  _updateCrosshairVisibility() {
+    if (!this.crosshairEl) return;
+    const show = this.started && this.running && !this._isAnyModalOpen() && this.cameraCtrl.cameraMode === 'ots';
+    this.crosshairEl.classList.toggle('hidden', !show);
+  }
+
+  _flashCrosshairHit(isBig = false) {
+    this._crosshairHitTimer = isBig ? 0.22 : 0.14;
+    if (this.crosshairEl) this.crosshairEl.classList.add('is-hit');
   }
 
   _bindGlobalEvents() {
+    this.canvas.addEventListener('mousedown', (e) => {
+      if (e.button === 0 && this.running && !this._isAnyModalOpen() && this.cameraCtrl.cameraMode === 'ots') {
+        if (!this.input.isPointerLocked() && this.canvas.requestPointerLock) {
+          try {
+            const p = this.canvas.requestPointerLock();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          } catch {
+            // Ignore pointer lock rejection in headless/restricted contexts
+          }
+        }
+      }
+    });
+
+    document.addEventListener('pointerlockchange', () => {
+      this._updateCrosshairVisibility();
+    });
     window.addEventListener('resize', () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
@@ -188,6 +238,7 @@ export class GameEngine {
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
       if (this.composer) this.composer.setSize(w, h);
+      if (this.bloomPass) this.bloomPass.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
       if (this.gtaoPass) this.gtaoPass.setSize(w, h);
       if (this.smaaPass) this.smaaPass.setSize(w * dpr, h * dpr);
     });
@@ -212,8 +263,61 @@ export class GameEngine {
     });
 
     this.ui.btnPauseSave.addEventListener('click', () => {
-      this.saveGame();
-      this.hud.toast('Chronicle saved!');
+      const slot = Number(this.ui.settingSaveSlot?.value || 1);
+      this.saveGame(slot);
+      this.hud.toast(`Chronicle saved to Slot ${slot}!`);
+    });
+
+    this.ui.btnSlotLoad?.addEventListener('click', () => {
+      const slot = Number(this.ui.settingSaveSlot?.value || 1);
+      const data = SaveSystem.load(slot);
+      if (!data) {
+        this.hud.toast(`Slot ${slot} is empty.`);
+        return;
+      }
+      this._applySaveData(data);
+      this.cameraCtrl.snapTo(this.player.position);
+      this.ui.closePause();
+      this._syncInputLock();
+      this.hud.toast(`Loaded Chronicle from Slot ${slot}.`);
+    });
+
+    this.ui.btnSlotExport?.addEventListener('click', () => {
+      const slot = Number(this.ui.settingSaveSlot?.value || 1);
+      this.saveGame(slot);
+      const json = SaveSystem.exportJson(slot);
+      if (!json) return;
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `astra-save-slot${slot}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      this.hud.toast(`Exported Slot ${slot} backup.`);
+    });
+
+    this.ui.btnSlotImport?.addEventListener('click', () => {
+      const slot = Number(this.ui.settingSaveSlot?.value || 1);
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.json,application/json';
+      inp.addEventListener('change', async () => {
+        const file = inp.files?.[0];
+        if (!file) return;
+        const text = await file.text();
+        if (SaveSystem.importJson(text, slot)) {
+          const data = SaveSystem.load(slot);
+          if (data) this._applySaveData(data);
+          this.cameraCtrl.snapTo(this.player.position);
+          this.ui.closePause();
+          this._syncInputLock();
+          this.hud.toast(`Imported backup into Slot ${slot}!`);
+        } else {
+          this.hud.toast('Invalid save JSON file.');
+        }
+      });
+      inp.click();
     });
 
     this.ui.btnPauseFullscreen.addEventListener('click', () => {
@@ -293,13 +397,87 @@ export class GameEngine {
       this.bosses.push(new Boss(this.scene, this.physics, bId, this.assets));
     });
 
+    this._spawnAmbientActors();
     this.ui.showTitle(SaveSystem.hasSave());
+
+    // Start live orbiting title diorama immediately
+    this.running = true;
+    this.started = false;
+    this._lastTime = performance.now();
+    requestAnimationFrame((t) => this._loop(t));
+  }
+
+  _spawnAmbientActors() {
+    const spots = [
+      { kind: 'disciple', cx: -8, cz: 26, r: 6, speed: 1.5 },
+      { kind: 'disciple', cx: 8, cz: 28, r: 6, speed: 1.4 },
+      { kind: 'deer', cx: -52, cz: 48, r: 9, speed: 2.2 },
+      { kind: 'deer', cx: -64, cz: 62, r: 10, speed: 2.4 },
+      { kind: 'deer', cx: -42, cz: 58, r: 8, speed: 2.0 },
+    ];
+    spots.forEach((sp, i) => {
+      const g = new THREE.Group();
+      const y = this.world.sampleHeight(sp.cx, sp.cz);
+      g.position.set(sp.cx, y, sp.cz);
+      let animSM = null;
+      if (sp.kind === 'disciple') {
+        const rig = this.assets.buildRiggedCharacter({ scale: 0.94, bodyColor: '#f59e0b', skinColor: '#c98a5b', accentColor: '#fbbf24' });
+        g.add(rig.root);
+        g.add(this.assets.createContactShadow(0.65));
+        animSM = new AnimationStateMachine(rig.root, rig.clips);
+        animSM.fadeToAction('Walk', 0.1);
+        this.assets.loadModelBySlug('characters', 'npc_acharya', { targetHeight: 1.72 }).then((loaded) => {
+          if (!loaded) return;
+          g.remove(rig.root);
+          g.add(loaded.scene);
+          const sm = new AnimationStateMachine(loaded.scene, loaded.animations || []);
+          sm.fadeToAction('Walk', 0.1);
+          actor.animSM = sm;
+        });
+      } else {
+        const placeholder = new THREE.Mesh(
+          new THREE.BoxGeometry(0.6, 0.7, 1.1),
+          new THREE.MeshStandardMaterial({ color: '#a16207', roughness: 0.8 })
+        );
+        placeholder.position.y = 0.45;
+        g.add(placeholder);
+        g.add(this.assets.createContactShadow(0.6));
+        this.assets.loadModelBySlug('characters', 'wildlife_deer', { targetHeight: 1.45 }).then((loaded) => {
+          if (!loaded) return;
+          g.remove(placeholder);
+          g.add(loaded.scene);
+          const sm = new AnimationStateMachine(loaded.scene, loaded.animations || []);
+          sm.fadeToAction('Walk', 0.1);
+          actor.animSM = sm;
+        });
+      }
+      this.scene.add(g);
+      const actor = { ...sp, group: g, angle: i * 1.4, animSM };
+      this.ambientActors.push(actor);
+    });
+  }
+
+  _updateAmbientActors(dt) {
+    for (const a of this.ambientActors) {
+      a.angle += (a.speed / Math.max(2, a.r)) * dt;
+      const nx = a.cx + Math.cos(a.angle) * a.r;
+      const nz = a.cz + Math.sin(a.angle) * a.r;
+      const dx = nx - a.group.position.x;
+      const dz = nz - a.group.position.z;
+      const ny = this.world.sampleHeight(nx, nz);
+      a.group.position.set(nx, ny, nz);
+      if (dx * dx + dz * dz > 0.00001) {
+        a.group.rotation.y = Math.atan2(dx, dz);
+      }
+      if (a.animSM) a.animSM.update(dt);
+    }
   }
 
   startGame(loadSaved = false) {
     this.audio.init();
     this.ui.hideTitle();
     this.hud.show();
+    this.started = true;
 
     if (loadSaved) {
       const save = SaveSystem.load();
@@ -311,10 +489,15 @@ export class GameEngine {
       this.hud.toast('Gurukul is under siege! Speak with Acharya Vashistha [E].');
     }
 
+    this.cameraCtrl.yawAngle = 0;
+    this.cameraCtrl.pitchAngle = 0.08;
     this.cameraCtrl.snapTo(this.player.position);
-    this.running = true;
-    this._lastTime = performance.now();
-    requestAnimationFrame((t) => this._loop(t));
+    this._updateCrosshairVisibility();
+    if (!this.running) {
+      this.running = true;
+      this._lastTime = performance.now();
+      requestAnimationFrame((t) => this._loop(t));
+    }
   }
 
   _loop(now) {
@@ -344,6 +527,8 @@ export class GameEngine {
   }
 
   _update(dt) {
+    this.input.pollGamepad();
+
     if (this.cinematicPass?.uniforms?.uAberration) {
       const ab = this.cinematicPass.uniforms.uAberration.value;
       if (ab > 0.0008) {
@@ -351,6 +536,30 @@ export class GameEngine {
       }
     }
     this._handleGlobalToggles();
+
+    if (this._crosshairHitTimer > 0) {
+      this._crosshairHitTimer -= dt;
+      if (this._crosshairHitTimer <= 0 && this.crosshairEl) this.crosshairEl.classList.remove('is-hit');
+    }
+    if (this._crosshairSwingTimer > 0) {
+      this._crosshairSwingTimer -= dt;
+      if (this._crosshairSwingTimer <= 0 && this.crosshairEl) this.crosshairEl.classList.remove('is-attacking');
+    }
+    if (this._attackBuffer) {
+      this._attackBuffer.timer -= dt;
+      if (this._attackBuffer.timer <= 0) this._attackBuffer = null;
+    }
+
+    if (!this.started) {
+      this.world.update(dt);
+      this.particles.update(dt);
+      this._updateAmbientActors(dt);
+      this.cameraCtrl.rotateYaw(dt * 0.14);
+      this.cameraCtrl.pitchAngle = 0.18;
+      const focus = new THREE.Vector3(0, this.world.sampleHeight(0, 24) + 1.2, 24);
+      this.cameraCtrl.update(dt, focus, [], (x, z) => this.world.sampleHeight(x, z));
+      return;
+    }
 
     const modalOpen = this._isAnyModalOpen();
     this._syncInputLock();
@@ -360,13 +569,22 @@ export class GameEngine {
     if (modalOpen) {
       this.world.update(dt);
       this.particles.update(dt);
+      this._updateAmbientActors(dt);
+      if (this.dialogueUI.isOpen && this._dialogueTarget) {
+        this.cameraCtrl.setAimZoom(true);
+        const mid = this.player.position.clone().lerp(this._dialogueTarget.position, 0.45);
+        this.cameraCtrl.update(dt, mid, this.world.occluders, (x, z) => this.world.sampleHeight(x, z));
+      } else {
+        this._dialogueTarget = null;
+      }
       return;
     }
+    this._dialogueTarget = null;
 
     // Hit-stop (freeze frame) keeps camera shake responsive while pausing combat frames briefly
     if (this.hitStopTimer > 0) {
       this.hitStopTimer -= dt;
-      this.cameraCtrl.update(dt, this.player.position, this.world.occluders);
+      this.cameraCtrl.update(dt, this.player.position, this.world.occluders, (x, z) => this.world.sampleHeight(x, z));
       return;
     }
 
@@ -374,22 +592,47 @@ export class GameEngine {
     this.world.update(dt);
     this.particles.update(dt);
 
-    // Camera zoom & yaw orbit (Z / X or Alt + Mouse)
+    // Camera zoom, free mouse-look & gamepad right-stick (scaled by Mouse Sensitivity)
     if (this.input.wheelDelta !== 0) {
       this.cameraCtrl.adjustZoom(this.input.wheelDelta);
     }
-    if (this.input.isDown('KeyZ')) this.cameraCtrl.rotateYaw(-2.0 * dt);
-    if (this.input.isDown('KeyX')) this.cameraCtrl.rotateYaw(2.0 * dt);
-    if ((this.input.isDown('AltLeft') || this.input.isDown('AltRight')) && this.input.mouseDelta.x !== 0) {
-      this.cameraCtrl.rotateYaw(-this.input.mouseDelta.x * 0.005);
+    const userSens = this.ui?.settings?.sensitivity ?? 1.0;
+    if (this.input.isDown('KeyZ')) this.cameraCtrl.rotateYaw(-2.2 * dt * userSens);
+    if (this.input.isDown('KeyX')) this.cameraCtrl.rotateYaw(2.2 * dt * userSens);
+
+    const dx = this.input.mouseDelta.x;
+    const dy = this.input.mouseDelta.y;
+    const freeLook = this.input.isPointerLocked();
+    const rightDragOrbit = this.input.isMouseDown(2) && this.input.rightDragDist >= 6;
+    const altOrbit = this.input.isDown('AltLeft') || this.input.isDown('AltRight');
+    if ((freeLook || rightDragOrbit || altOrbit) && (dx !== 0 || dy !== 0)) {
+      const sens = (freeLook ? 0.0028 : 0.0042) * userSens;
+      this.cameraCtrl.rotateYaw(-dx * sens);
+      this.cameraCtrl.rotatePitch(dy * sens * 0.72);
+    }
+    if (this.input.padLook.x !== 0 || this.input.padLook.y !== 0) {
+      this.cameraCtrl.rotateYaw(-this.input.padLook.x * dt * 2.4 * userSens);
+      this.cameraCtrl.rotatePitch(this.input.padLook.y * dt * 1.7 * userSens);
     }
 
-    // Player update (camera-relative movement)
-    const camBasis = this.cameraCtrl.getHorizontalBasis();
-    this.player.update(dt, this.input, this.world.isDawn(), this.cameraCtrl.lockedTarget, camBasis);
-    this.cameraCtrl.update(dt, this.player.position, this.world.occluders);
+    // Bow aim zoom when holding Right Mouse with Pinaka Dhanush in OTS mode
+    const bowZooming = this.cameraCtrl.cameraMode === 'ots' && this.player.activeWeapon === 'dhanush' && this.input.isMouseDown(2);
+    this.cameraCtrl.setAimZoom(bowZooming);
 
-    // Update Lock-On & Mouse Hover Reticles
+    // Player update (camera-relative movement + footstep dust/ripples)
+    const camBasis = this.cameraCtrl.getHorizontalBasis();
+    this.player.update(
+      dt,
+      this.input,
+      this.world.isDawn(),
+      this.cameraCtrl.lockedTarget,
+      camBasis,
+      (pos, isWater) => this.particles.spawnFootstepEffect(pos, isWater)
+    );
+    this.cameraCtrl.update(dt, this.player.position, this.world.occluders, (x, z) => this.world.sampleHeight(x, z));
+    this._updateAmbientActors(dt);
+
+    // Update Lock-On & Mouse/Crosshair Aim Reticles
     this._updateCursorAim();
     const locked = this.cameraCtrl.lockedTarget;
     if (locked && locked.alive) {
@@ -400,6 +643,7 @@ export class GameEngine {
       this.lockReticle.visible = false;
     }
 
+    const isOtsMode = this.cameraCtrl.cameraMode === 'ots';
     if (this.hoveredTarget && this.hoveredTarget.alive && this.hoveredTarget !== locked) {
       this.hoverReticle.visible = true;
       this.hoverReticle.position.set(this.hoveredTarget.position.x, this.hoveredTarget.position.y + 0.18, this.hoveredTarget.position.z);
@@ -407,11 +651,17 @@ export class GameEngine {
       this.cursorReticle.visible = false;
     } else {
       this.hoverReticle.visible = false;
-      this.cursorReticle.visible = !locked;
+      this.cursorReticle.visible = !locked && !isOtsMode;
       if (this.cursorReticle.visible) {
         const cy = this.world.sampleHeight(this.mouseWorldPos.x, this.mouseWorldPos.z);
         this.cursorReticle.position.set(this.mouseWorldPos.x, cy + 0.14, this.mouseWorldPos.z);
       }
+    }
+
+    if (this.crosshairEl && isOtsMode) {
+      const hasTarget = Boolean((locked && locked.alive) || (this.hoveredTarget && this.hoveredTarget.alive));
+      this.crosshairEl.classList.toggle('is-target', hasTarget);
+      this.crosshairEl.classList.toggle('is-bow', this.player.activeWeapon === 'dhanush');
     }
 
     // Fog of war & shrine discovery
@@ -491,14 +741,18 @@ export class GameEngine {
       if (boss.activeEncounter) {
         activeBoss = boss;
         enemiesInAggro = true;
+        if (!this._announcedBosses.has(boss.id)) {
+          this._announcedBosses.add(boss.id);
+          this.audio.playShrineBell();
+          this.hud.showBossIntro(boss.name, `${boss.element.toUpperCase()} GUARDIAN AWAKENS`);
+        }
       }
     }
 
-    this.combat.updateProjectiles(dt, this.enemies, this.bosses, (killed) => this._onTargetKilled(killed), (x, z) => this.world.sampleHeight(x, z));
+    this.combat.update(dt, this.enemies, this.bosses, (killed) => this._onTargetKilled(killed), (x, z) => this.world.sampleHeight(x, z));
     this.astraSystem.update(dt, this.enemies, this.bosses, (killed) => this._onTargetKilled(killed));
-    this.audio.update(dt, enemiesInAggro, Boolean(activeBoss));
-
     const regionName = this.world.getCurrentRegion(this.player.position.x, this.player.position.z);
+    this.audio.update(dt, enemiesInAggro, Boolean(activeBoss), regionName);
     if (regionName === 'Naga Cavern' && !this.questManager.flags.nagaCavernEntered) {
       this.questManager.flags.nagaCavernEntered = true;
       this.hud.toast('Entered Naga Cavern! Survive the venom trial and defeat Takshaka-Spawn!');
@@ -518,6 +772,7 @@ export class GameEngine {
       this._fpsSmooth,
       focusTarget
     );
+    this.floatingText.updateEnemyBars(this.enemies, this.bosses, this.player.position, this.cameraCtrl.lockedTarget);
     this.minimap.renderMinimap(
       this.world,
       this.player,
@@ -566,7 +821,8 @@ export class GameEngine {
     if (consumeRawPress('KeyV')) {
       const mode = this.cameraCtrl.toggleCameraMode();
       this.ui.syncOtsCheckbox(mode === 'ots');
-      this.hud.toast(mode === 'ots' ? 'Camera: Over-the-Shoulder (Cinematic)' : 'Camera: Tactical Isometric');
+      this._updateCrosshairVisibility();
+      this.hud.toast(mode === 'ots' ? 'Camera: Over-the-Shoulder (Crosshair)' : 'Camera: Tactical Isometric');
     }
 
     if (consumeRawPress('Tab') || consumeRawPress('KeyR')) {
@@ -618,12 +874,28 @@ export class GameEngine {
   }
 
   _handlePlayerActions() {
-    // Weapon switching 1-5
+    // Weapon switching 1-5 & gamepad D-Pad left/right
     if (this.input.wasPressed('Digit1')) this.player.selectWeaponBySlot(0);
     if (this.input.wasPressed('Digit2')) this.player.selectWeaponBySlot(1);
     if (this.input.wasPressed('Digit3')) this.player.selectWeaponBySlot(2);
     if (this.input.wasPressed('Digit4')) this.player.selectWeaponBySlot(3);
     if (this.input.wasPressed('Digit5')) this.player.selectWeaponBySlot(4);
+    if (this.input.padNextWeaponPressed || this.input.padPrevWeaponPressed) {
+      const list = this.player.unlockedWeapons;
+      const idx = Math.max(0, list.indexOf(this.player.activeWeapon));
+      const next = this.input.padNextWeaponPressed ? (idx + 1) % list.length : (idx - 1 + list.length) % list.length;
+      this.player.selectWeaponBySlot(next);
+    }
+
+    // Quick-Cycle Divya Astra [G]
+    if (this.input.wasPressed('KeyG') && this.player.unlockedAstras.length > 0) {
+      const list = this.player.unlockedAstras;
+      const idx = list.indexOf(this.player.activeAstra);
+      const nextId = list[(idx + 1) % list.length];
+      this.player.activeAstra = nextId;
+      this.audio.playAstraChime(nextId);
+      this.hud.toast(`Astra: ${ASTRA_CATALOG[nextId].name}`);
+    }
 
     // Dodge Roll
     if (this.input.wasPressed('Space')) {
@@ -678,15 +950,40 @@ export class GameEngine {
       return;
     }
 
-    // Melee Light & Heavy with Direct Mouse Raycast Aiming & Soft Snap-Targeting
+    // Melee Light & Heavy with Crosshair Aiming, Input Buffering & Timed Impact
     const aimTarget = this.cameraCtrl.lockedTarget || this.hoveredTarget;
     const aimPoint = aimTarget ? aimTarget.position : this.mouseWorldPos;
+    const heavyTriggered =
+      (this.input.isPointerLocked() && this.input.wasMousePressed(2)) ||
+      this.input.wasRightQuickClicked() ||
+      this.input.wasPressed('KeyK');
+
     if (this.input.wasMousePressed(0)) {
-      this.combat.performMeleeAttack(this.player, this.enemies, this.bosses, false, (k) => this._onTargetKilled(k), aimPoint, aimTarget);
-      this._checkCombatTotemCleanse();
-    } else if (this.input.wasMousePressed(2) || this.input.wasPressed('KeyK')) {
-      this.combat.performMeleeAttack(this.player, this.enemies, this.bosses, true, (k) => this._onTargetKilled(k), aimPoint, aimTarget);
-      this._checkCombatTotemCleanse();
+      this._attackBuffer = { heavy: false, timer: 0.24 };
+    } else if (heavyTriggered) {
+      this._attackBuffer = { heavy: true, timer: 0.24 };
+    }
+
+    if (this._attackBuffer && this.player.attackCooldown <= 0) {
+      const queuedHeavy = this._attackBuffer.heavy;
+      this._attackBuffer = null;
+      const fired = this.combat.performMeleeAttack(
+        this.player,
+        this.enemies,
+        this.bosses,
+        queuedHeavy,
+        (k) => this._onTargetKilled(k),
+        aimPoint,
+        aimTarget,
+        {
+          deferredImpact: true,
+          onPostImpact: () => this._checkCombatTotemCleanse(),
+        }
+      );
+      if (fired && this.crosshairEl) {
+        this._crosshairSwingTimer = queuedHeavy ? 0.22 : 0.14;
+        this.crosshairEl.classList.add('is-attacking');
+      }
     }
 
     // Interact [E]
@@ -709,6 +1006,7 @@ export class GameEngine {
     if (!target) return;
 
     if (target.type === 'npc') {
+      this._dialogueTarget = target.data;
       const ctx = {
         storyAct: this.questManager.storyAct,
         flags: this.questManager.flags,
@@ -736,7 +1034,7 @@ export class GameEngine {
     } else if (target.type === 'shrine') {
       this.audio.playShrineBell();
       this._activeShrine = target.data;
-      this.shrineUI.open(target.data, this.player, this.interactables.shrines);
+      this.shrineUI.open(target.data, this.player, this.interactables.shrines, this.bosses);
       this._syncInputLock();
     } else if (target.type === 'mirror') {
       const solved = this.interactables.rotateMirror(target.data);
@@ -780,12 +1078,23 @@ export class GameEngine {
       } else {
         this.hud.toast(`Corrupted Totem Purified (${count}/3)!`);
       }
+    } else if (target.type === 'chest') {
+      this.interactables.applyChestOpenedVisual(target.data);
+      this.player.soma += 2;
+      this.player.ratna += 2;
+      this.player.maxTapas += 15;
+      this.player.tapas = Math.min(this.player.maxTapas, this.player.tapas + 30);
+      this.audio.playShrineBell();
+      this.particles.emitBurst(target.data.x, target.data.y + 0.9, target.data.z, '#fde047', 22, 8, 0.55, 1.3);
+      this.floatingText.spawn(target.data, '+2 SOMA  +2 RATNA  +15 TAPAS', 'parry', true);
+      this.hud.toast(`Opened ${target.data.name}! (+2 Soma, +2 Ratna, +15 Max Tapas)`);
     }
   }
 
   _updateCursorAim() {
     this._groundPlane.constant = -this.player.position.y;
-    this._aimRaycaster.setFromCamera(this.input.mouseNDC, this.camera);
+    const aimNDC = this.cameraCtrl.cameraMode === 'ots' ? { x: 0, y: 0 } : this.input.mouseNDC;
+    this._aimRaycaster.setFromCamera(aimNDC, this.camera);
     const hit = this._aimRaycaster.ray.intersectPlane(this._groundPlane, this.mouseWorldPos);
 
     const candidates = [...this.bosses, ...this.enemies];
@@ -836,6 +1145,15 @@ export class GameEngine {
   }
 
   _checkCombatTotemCleanse() {
+    const brokenProps = this.interactables.hitDestructiblesInRange(
+      this.player.position.x,
+      this.player.position.z,
+      3.8,
+      this.particles,
+      this.world
+    );
+    if (brokenProps > 0) this.audio.playHit(false, false);
+
     const cleaned = this.interactables.cleanseTotemsInRange(this.player.position.x, this.player.position.z, 4.4);
     if (cleaned > 0) {
       if (this.questManager.sideQuests.vanara === 'available') this.questManager.sideQuests.vanara = 'active';
@@ -895,7 +1213,45 @@ export class GameEngine {
     this.player.weaponTiers[wId] = tier + 1;
     this.audio.playParry();
     this.hud.toast(`Forged ${wId.toUpperCase()} to Tier ${tier + 1}!`);
-    this.shrineUI.open(this._activeShrine || this.interactables.shrines[0], this.player, this.interactables.shrines);
+    this.shrineUI.open(this._activeShrine || this.interactables.shrines[0], this.player, this.interactables.shrines, this.bosses);
+  }
+
+  _unlockSadhanaPerk(perk) {
+    if (!perk || this.player.sadhanaPerks?.[perk.id]) return;
+    if (this.player.ratna < perk.cost) {
+      this.hud.toast(`Need ${perk.cost} Ratna Gems to awaken ${perk.name}.`);
+      return;
+    }
+    this.player.ratna -= perk.cost;
+    this.player.sadhanaPerks[perk.id] = true;
+    if (perk.id === 'pranaSurge') {
+      this.player.maxHp += 30;
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 30);
+      this.player.maxTapas += 25;
+      this.player.tapas = Math.min(this.player.maxTapas, this.player.tapas + 25);
+    }
+    this.audio.playShrineBell();
+    this.saveGame();
+    this.hud.toast(`Sadhana Awakened: ${perk.name}!`);
+    this.shrineUI.open(this._activeShrine || this.interactables.shrines[0], this.player, this.interactables.shrines, this.bosses);
+  }
+
+  _startBossRematch(boss) {
+    if (!boss) return;
+    this._announcedBosses.delete(boss.id);
+    boss.resetForRematch();
+    const angle = Math.atan2(this.player.position.x - boss.home.x, this.player.position.z - boss.home.z);
+    const dist = Math.min(18, Math.max(12, Math.hypot(this.player.position.x - boss.home.x, this.player.position.z - boss.home.z)));
+    this.player.position.set(
+      boss.home.x + Math.sin(angle) * dist,
+      this.world.sampleHeight(boss.home.x + Math.sin(angle) * dist, boss.home.z + Math.cos(angle) * dist),
+      boss.home.z + Math.cos(angle) * dist
+    );
+    this.player.syncTransform();
+    this.cameraCtrl.snapTo(this.player.position);
+    this.audio.playAstraChime('agneyastra');
+    this.hud.toast(`Rematch Initiated: ${boss.name} awaits!`);
+    this._syncInputLock();
   }
 
   fastTravelTo(shrine) {
@@ -948,9 +1304,17 @@ export class GameEngine {
 
   _syncInputLock() {
     this.input.lockedByUI = this._isAnyModalOpen();
+    this._updateCrosshairVisibility();
+    if (this.input.lockedByUI && this.input.isPointerLocked() && document.exitPointerLock) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // Ignore
+      }
+    }
   }
 
-  saveGame() {
+  saveGame(slot = 1) {
     SaveSystem.save({
       player: this.player.serialize(),
       quests: this.questManager.serialize(),
@@ -961,9 +1325,10 @@ export class GameEngine {
       mantraSolved: this.interactables.mantraSolved,
       collectedOres: this.interactables.ores.filter((o) => o.collected).map((o) => o.id),
       cleansedTotems: this.interactables.totems.filter((t) => t.cleansed).map((t) => t.id),
+      openedChests: this.interactables.chests.filter((c) => c.opened).map((c) => c.id),
       clearedBarriers: Array.from(this.world.barriers.values()).filter((b) => b.cleared).map((b) => b.id),
       defeatedBosses: this.bosses.filter((b) => !b.alive).map((b) => b.id),
-    });
+    }, slot);
   }
 
   _applySaveData(save) {
@@ -993,6 +1358,13 @@ export class GameEngine {
       this.interactables.totems.forEach((t) => {
         if (save.cleansedTotems.includes(t.id)) {
           this.interactables.applyTotemCleansedVisual(t);
+        }
+      });
+    }
+    if (Array.isArray(save.openedChests)) {
+      this.interactables.chests.forEach((c) => {
+        if (save.openedChests.includes(c.id)) {
+          this.interactables.applyChestOpenedVisual(c);
         }
       });
     }
